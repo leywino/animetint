@@ -10,7 +10,6 @@ import flutter.overlay.window.flutter_overlay_window.OverlayService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
 
@@ -57,13 +56,12 @@ class MainActivity : FlutterActivity() {
         val component = ComponentName(this, AnimeTintTileService::class.java)
         val icon = Icon.createWithResource(this, R.drawable.ic_animetint_qs)
         val label = getString(R.string.tile_label)
-        val executor = Executors.newSingleThreadExecutor()
         try {
             manager.requestAddTileService(
                 component,
                 label,
                 icon,
-                executor,
+                mainExecutor,
             ) { result ->
                 Log.d(LOG_TAG, "requestAddTileService result: $result")
             }

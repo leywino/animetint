@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:animetint/controller/settings_provider.dart';
+
+import 'package:animetint/models/grain_blend_mode.dart';
 import 'package:material_ui/material_ui.dart';
 
 class ProceduralFilmGrain extends StatefulWidget {
@@ -22,50 +24,53 @@ class ProceduralFilmGrain extends StatefulWidget {
   State<ProceduralFilmGrain> createState() => _ProceduralFilmGrainState();
 }
 
-class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
-    with SingleTickerProviderStateMixin {
+class _ProceduralFilmGrainState extends State<ProceduralFilmGrain> {
+  static const int _tileSize = 256;
+  static const Duration _frameDuration = Duration(milliseconds: 42); // ~24fps
+
   ui.Image? _noiseTile;
-  late final AnimationController _ticker;
   final Random _rng = Random();
-  Offset _jitterOffset = Offset.zero;
+  final ValueNotifier<Offset> _jitter = ValueNotifier(Offset.zero);
+  Timer? _jitterTimer;
 
   @override
   void initState() {
     super.initState();
     _generateNoiseTile();
-    // 24fps celluloid film cadence
-    _ticker = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 42),
-    )..addStatusListener((status) {
-      if (status == AnimationStatus.completed && mounted && widget.animate) {
-        setState(() {
-          _jitterOffset = Offset(
-            _rng.nextDouble() * 256,
-            _rng.nextDouble() * 256,
-          );
-        });
-        _ticker.forward(from: 0);
-      }
-    });
-
-    if (widget.animate) _ticker.forward();
+    if (widget.animate) _startJitter();
   }
 
   @override
   void didUpdateWidget(covariant ProceduralFilmGrain oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.animate && !_ticker.isAnimating) {
-      _ticker.forward(from: 0);
-    } else if (!widget.animate && _ticker.isAnimating) {
-      _ticker.stop();
-      _jitterOffset = Offset.zero;
+    if (widget.animate != oldWidget.animate) {
+      if (widget.animate) {
+        _startJitter();
+      } else {
+        _stopJitter();
+      }
     }
   }
 
+  void _startJitter() {
+    _jitterTimer?.cancel();
+    // 24fps celluloid film cadence.
+    _jitterTimer = Timer.periodic(_frameDuration, (_) {
+      _jitter.value = Offset(
+        _rng.nextDouble() * _tileSize,
+        _rng.nextDouble() * _tileSize,
+      );
+    });
+  }
+
+  void _stopJitter() {
+    _jitterTimer?.cancel();
+    _jitterTimer = null;
+    _jitter.value = Offset.zero;
+  }
+
   Future<void> _generateNoiseTile() async {
-    const int size = 256;
-    final Uint8List pixels = Uint8List(size * size * 4);
+    final Uint8List pixels = Uint8List(_tileSize * _tileSize * 4);
     final Random rand = Random(42);
 
     for (int i = 0; i < pixels.length; i += 4) {
@@ -80,21 +85,21 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
       pixels[i + 3] = alpha;
     }
 
-    final ui.ImmutableBuffer buffer = await ui.ImmutableBuffer.fromUint8List(
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
       pixels,
+      _tileSize,
+      _tileSize,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
     );
-    final ui.ImageDescriptor descriptor = ui.ImageDescriptor.raw(
-      buffer,
-      width: size,
-      height: size,
-      pixelFormat: ui.PixelFormat.rgba8888,
-    );
-    final ui.Codec codec = await descriptor.instantiateCodec();
-    final ui.FrameInfo frame = await codec.getNextFrame();
+    final image = await completer.future;
 
-    if (mounted) {
-      setState(() => _noiseTile = frame.image);
+    if (!mounted) {
+      image.dispose();
+      return;
     }
+    setState(() => _noiseTile = image);
   }
 
   BlendMode _mapBlendMode(GrainBlendMode mode) {
@@ -112,7 +117,8 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _jitterTimer?.cancel();
+    _jitter.dispose();
     _noiseTile?.dispose();
     super.dispose();
   }
@@ -128,7 +134,7 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
         tile: _noiseTile!,
         intensity: widget.intensity,
         scale: widget.scale,
-        offset: _jitterOffset,
+        jitter: _jitter,
         blendMode: _mapBlendMode(widget.blendMode),
       ),
       size: Size.infinite,
@@ -140,19 +146,20 @@ class _FilmGrainPainter extends CustomPainter {
   final ui.Image tile;
   final double intensity;
   final double scale;
-  final Offset offset;
+  final ValueNotifier<Offset> jitter;
   final BlendMode blendMode;
 
   _FilmGrainPainter({
     required this.tile,
     required this.intensity,
     required this.scale,
-    required this.offset,
+    required this.jitter,
     required this.blendMode,
-  });
+  }) : super(repaint: jitter);
 
   @override
   void paint(Canvas canvas, Size size) {
+    final offset = jitter.value;
     final Matrix4 matrix =
         Matrix4.identity()
           ..translateByDouble(offset.dx, offset.dy, 0.0, 1.0)
@@ -177,7 +184,7 @@ class _FilmGrainPainter extends CustomPainter {
   bool shouldRepaint(covariant _FilmGrainPainter old) =>
       old.intensity != intensity ||
       old.scale != scale ||
-      old.offset != offset ||
       old.blendMode != blendMode ||
-      old.tile != tile;
+      old.tile != tile ||
+      old.jitter != jitter;
 }

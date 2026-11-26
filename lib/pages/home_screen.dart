@@ -2,7 +2,10 @@ import 'dart:convert';
 import 'package:animetint/components/film_grain_painter.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/controller/tile_controller.dart';
+import 'package:animetint/models/filter_limits.dart';
 import 'package:animetint/models/filter_preset.dart';
+import 'package:animetint/models/grain_blend_mode.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -16,6 +19,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isOverlayActive = false;
+  bool _isToggling = false;
 
   @override
   void initState() {
@@ -45,27 +49,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleOverlay(bool isEnabled, SettingsProvider provider) async {
-    if (isEnabled) {
-      await FlutterOverlayWindow.showOverlay(
-        height: WindowSize.fullCover,
-        width: WindowSize.matchParent,
-        flag: OverlayFlag.clickThrough,
-        overlayTitle: "AnimeTint",
-        overlayContent: "Screen filter active",
-        enableDrag: false,
-        visibility: NotificationVisibility.visibilityPublic,
-      );
-      // Push latest state immediately after window spawns
-      await Future.delayed(const Duration(milliseconds: 250));
-      await FlutterOverlayWindow.shareData(
-        jsonEncode(provider.toOverlayPayload()),
-      );
-    } else {
-      await FlutterOverlayWindow.closeOverlay();
+    if (_isToggling) return;
+    setState(() => _isToggling = true);
+
+    try {
+      if (isEnabled) {
+        await FlutterOverlayWindow.showOverlay(
+          height: WindowSize.fullCover,
+          width: WindowSize.matchParent,
+          flag: OverlayFlag.clickThrough,
+          overlayTitle: "AnimeTint",
+          overlayContent: "Screen filter active",
+          enableDrag: false,
+          visibility: NotificationVisibility.visibilityPublic,
+        );
+        // Push the latest state once the overlay isolate is listening.
+        await _pushOverlayState(provider);
+      } else {
+        await FlutterOverlayWindow.closeOverlay();
+      }
+    } on Object catch (error) {
+      debugPrint('Overlay toggle failed: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                isEnabled
+                    ? "Couldn't start the overlay. Check the display-over-other-apps permission."
+                    : "Couldn't stop the overlay. Try again.",
+              ),
+            ),
+          );
+      }
+    } finally {
+      // Reflect the real native state and refresh the Quick Settings tile.
+      await _fetchOverlayStatus();
+      await TileController.requestTileRefresh();
+      if (mounted) setState(() => _isToggling = false);
     }
-    // Reflect the real native state and refresh the Quick Settings tile.
-    await _fetchOverlayStatus();
-    await TileController.requestTileRefresh();
+  }
+
+  /// The overlay isolate needs a moment to register its message listener, so
+  /// retry until the channel acknowledges the payload instead of guessing
+  /// with a fixed delay.
+  Future<void> _pushOverlayState(SettingsProvider provider) async {
+    final payload = jsonEncode(provider.toOverlayPayload());
+    for (var attempt = 0; attempt < 20; attempt++) {
+      try {
+        final reply = await FlutterOverlayWindow.shareData(payload);
+        if (reply != null) return;
+      } on PlatformException {
+        // Overlay engine is not attached yet.
+      }
+      await Future.delayed(const Duration(milliseconds: 50));
+    }
+    debugPrint('Overlay state was not acknowledged by the overlay isolate');
   }
 
   Future<void> _addTile() async {
@@ -103,8 +143,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           IconButton(
             tooltip: "Reset to defaults",
             icon: const Icon(Icons.restore),
-            onPressed: () {
-              settings.resetSettings();
+            onPressed: () async {
+              await settings.resetSettings();
+              if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   content: Text("Settings reset to default"),
@@ -115,9 +156,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
-            child: Switch(
-              value: _isOverlayActive,
-              onChanged: (val) => _toggleOverlay(val, settings),
+            child: Tooltip(
+              message:
+                  _isOverlayActive
+                      ? "Turn off screen filter"
+                      : "Turn on screen filter",
+              child: Switch(
+                value: _isOverlayActive,
+                onChanged:
+                    _isToggling ? null : (val) => _toggleOverlay(val, settings),
+              ),
             ),
           ),
         ],
@@ -130,7 +178,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const SizedBox(height: 20),
 
           // 2. Curated Presets
-          _buildPresetsSection(settings),
+          Selector<SettingsProvider, int>(
+            selector: (_, provider) => provider.presetRevision,
+            builder:
+                (context, revision, child) =>
+                    _buildPresetsSection(context.read<SettingsProvider>()),
+          ),
           const SizedBox(height: 24),
 
           // 3. Color Grading Controls
@@ -144,8 +197,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _buildPrecisionSlider(
                 label: "Tint Opacity",
                 value: settings.tintIntensity,
-                min: 0.0,
-                max: 0.85,
+                min: FilterLimits.minTintIntensity,
+                max: FilterLimits.maxTintIntensity,
                 displayValue: "${(settings.tintIntensity * 100).round()}%",
                 onChanged: (v) => settings.tintIntensity = v,
               ),
@@ -162,8 +215,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _buildPrecisionSlider(
                 label: "Grain Strength",
                 value: settings.noiseIntensity,
-                min: 0.0,
-                max: 0.60,
+                min: FilterLimits.minNoiseIntensity,
+                max: FilterLimits.maxNoiseIntensity,
                 displayValue: "${(settings.noiseIntensity * 100).round()}%",
                 onChanged: (v) => settings.noiseIntensity = v,
               ),
@@ -171,8 +224,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _buildPrecisionSlider(
                 label: "Grain Size",
                 value: settings.grainScale,
-                min: 0.5,
-                max: 3.0,
+                min: FilterLimits.minGrainScale,
+                max: FilterLimits.maxGrainScale,
                 step: 0.1,
                 displayValue: "${settings.grainScale.toStringAsFixed(1)}x",
                 onChanged: (v) => settings.grainScale = v,
@@ -488,7 +541,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 content: TextField(
                   controller: controller,
                   autofocus: true,
-                  maxLength: 40,
+                  maxLength: FilterLimits.maxPresetNameLength,
                   textCapitalization: TextCapitalization.words,
                   decoration: InputDecoration(
                     labelText: 'Preset name',
@@ -551,7 +604,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         "Tint Color",
         style: TextStyle(fontWeight: FontWeight.w600),
       ),
-      subtitle: const Text("Tap to pick custom color wash"),
+      subtitle: const Text("Tap to choose or mix a tint color"),
       trailing: Container(
         width: 36,
         height: 36,
@@ -684,56 +737,119 @@ class _ColorPickerDialog extends StatefulWidget {
 }
 
 class _ColorPickerDialogState extends State<_ColorPickerDialog> {
-  late Color selectedColor;
-
-  final List<Color> colorOptions = const [
-    Color(0xFFFFE082),
-    Color(0xFFFFB74D),
-    Color(0xFFFF7043),
-    Color(0xFFEF5350),
-    Color(0xFFAB47BC),
-    Color(0xFF42A5F5),
-    Color(0xFF4DD0E1),
-    Color(0xFF66BB6A),
-    Color(0xFFD7CCC8),
-    Color(0xFF121212),
+  static const List<(Color, String)> _swatches = [
+    (Color(0xFFFFE082), 'Amber'),
+    (Color(0xFFFFB74D), 'Orange'),
+    (Color(0xFFFF7043), 'Coral'),
+    (Color(0xFFEF5350), 'Red'),
+    (Color(0xFFAB47BC), 'Purple'),
+    (Color(0xFF42A5F5), 'Blue'),
+    (Color(0xFF4DD0E1), 'Cyan'),
+    (Color(0xFF66BB6A), 'Green'),
+    (Color(0xFFD7CCC8), 'Warm grey'),
+    (Color(0xFF121212), 'Charcoal'),
   ];
+
+  late HSVColor _hsv;
 
   @override
   void initState() {
     super.initState();
-    selectedColor = widget.initialColor;
+    _hsv = HSVColor.fromColor(widget.initialColor);
+  }
+
+  Color get _color => _hsv.toColor();
+
+  String get _hex {
+    final rgb = _color.toARGB32() & 0xFFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
   }
 
   @override
   Widget build(BuildContext context) {
+    final selected = _color.toARGB32();
     return AlertDialog(
       title: const Text("Select Tint Color"),
-      content: Wrap(
-        spacing: 12,
-        runSpacing: 12,
-        children:
-            colorOptions.map((color) {
-              final isSelected = selectedColor.toARGB32() == color.toARGB32();
-              return GestureDetector(
-                onTap: () => setState(() => selectedColor = color),
-                child: Container(
-                  width: 46,
-                  height: 46,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
                   decoration: BoxDecoration(
-                    color: color,
+                    color: _color,
                     shape: BoxShape.circle,
-                    border: Border.all(
-                      color:
-                          isSelected
-                              ? Theme.of(context).colorScheme.primary
-                              : Colors.grey.withValues(alpha: 0.4),
-                      width: isSelected ? 3.5 : 1.5,
-                    ),
+                    border: Border.all(color: Colors.black26),
                   ),
                 ),
-              );
-            }).toList(),
+                const SizedBox(width: 12),
+                Text(_hex, style: const TextStyle(fontWeight: FontWeight.bold)),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _buildHsvSlider(
+              label: 'Hue',
+              value: _hsv.hue,
+              max: 360,
+              displayValue: '${_hsv.hue.round()}°',
+              onChanged: (value) => setState(() => _hsv = _hsv.withHue(value)),
+            ),
+            _buildHsvSlider(
+              label: 'Saturation',
+              value: _hsv.saturation,
+              max: 1,
+              displayValue: '${(_hsv.saturation * 100).round()}%',
+              onChanged:
+                  (value) => setState(() => _hsv = _hsv.withSaturation(value)),
+            ),
+            _buildHsvSlider(
+              label: 'Brightness',
+              value: _hsv.value,
+              max: 1,
+              displayValue: '${(_hsv.value * 100).round()}%',
+              onChanged:
+                  (value) => setState(() => _hsv = _hsv.withValue(value)),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final (swatch, label) in _swatches)
+                  Semantics(
+                    button: true,
+                    selected: selected == swatch.toARGB32(),
+                    label: label,
+                    child: GestureDetector(
+                      excludeFromSemantics: true,
+                      onTap:
+                          () =>
+                              setState(() => _hsv = HSVColor.fromColor(swatch)),
+                      child: Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: swatch,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color:
+                                selected == swatch.toARGB32()
+                                    ? Theme.of(context).colorScheme.primary
+                                    : Colors.grey.withValues(alpha: 0.4),
+                            width: selected == swatch.toARGB32() ? 3.5 : 1.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
       actions: [
         TextButton(
@@ -741,8 +857,27 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
           child: const Text("Cancel"),
         ),
         FilledButton(
-          onPressed: () => Navigator.pop(context, selectedColor),
+          onPressed: () => Navigator.pop(context, _color),
           child: const Text("Apply"),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHsvSlider({
+    required String label,
+    required double value,
+    required double max,
+    required String displayValue,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Row(
+      children: [
+        SizedBox(width: 84, child: Text(label)),
+        Expanded(child: Slider(value: value, max: max, onChanged: onChanged)),
+        SizedBox(
+          width: 44,
+          child: Text(displayValue, textAlign: TextAlign.end),
         ),
       ],
     );

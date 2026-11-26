@@ -1,3 +1,4 @@
+import 'package:animetint/models/filter_limits.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// A complete set of AnimeTint filter settings.
@@ -22,6 +23,9 @@ class FilterPreset {
   final double grainScale;
   final bool animateGrain;
   final int grainBlendMode;
+
+  /// Built-in presets are compiled in and never persisted, so this flag is
+  /// intentionally absent from [toJson].
   final bool isBuiltIn;
 
   Color get color => Color(tintColor);
@@ -56,20 +60,20 @@ class FilterPreset {
         color > 0xFFFFFFFF ||
         tint is! num ||
         !tint.toDouble().isFinite ||
-        tint < 0 ||
-        tint > 0.85 ||
+        tint < FilterLimits.minTintIntensity ||
+        tint > FilterLimits.maxTintIntensity ||
         noise is! num ||
         !noise.toDouble().isFinite ||
-        noise < 0 ||
-        noise > 0.60 ||
+        noise < FilterLimits.minNoiseIntensity ||
+        noise > FilterLimits.maxNoiseIntensity ||
         scale is! num ||
         !scale.toDouble().isFinite ||
-        scale < 0.5 ||
-        scale > 3.0 ||
+        scale < FilterLimits.minGrainScale ||
+        scale > FilterLimits.maxGrainScale ||
         animate is! bool ||
         blend is! int ||
         blend < 0 ||
-        blend >= 4) {
+        blend >= FilterLimits.blendModeCount) {
       throw const FormatException('Invalid filter preset');
     }
 
@@ -85,16 +89,26 @@ class FilterPreset {
     );
   }
 
-  FilterPreset copyWith({String? id, String? name}) => FilterPreset(
+  FilterPreset copyWith({
+    String? id,
+    String? name,
+    int? tintColor,
+    double? tintIntensity,
+    double? noiseIntensity,
+    double? grainScale,
+    bool? animateGrain,
+    int? grainBlendMode,
+    bool? isBuiltIn,
+  }) => FilterPreset(
     id: id ?? this.id,
     name: name ?? this.name,
-    tintColor: tintColor,
-    tintIntensity: tintIntensity,
-    noiseIntensity: noiseIntensity,
-    grainScale: grainScale,
-    animateGrain: animateGrain,
-    grainBlendMode: grainBlendMode,
-    isBuiltIn: isBuiltIn,
+    tintColor: tintColor ?? this.tintColor,
+    tintIntensity: tintIntensity ?? this.tintIntensity,
+    noiseIntensity: noiseIntensity ?? this.noiseIntensity,
+    grainScale: grainScale ?? this.grainScale,
+    animateGrain: animateGrain ?? this.animateGrain,
+    grainBlendMode: grainBlendMode ?? this.grainBlendMode,
+    isBuiltIn: isBuiltIn ?? this.isBuiltIn,
   );
 
   static const builtIns = <FilterPreset>[

@@ -1,24 +1,70 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:developer';
+
+import 'package:animetint/controller/overlay_gateway.dart';
+import 'package:animetint/models/filter_limits.dart';
 import 'package:animetint/models/filter_preset.dart';
-import 'package:flutter_overlay_window/flutter_overlay_window.dart';
+import 'package:animetint/models/grain_blend_mode.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum ThemeSettings { system, light, dark }
+enum ThemeSettings {
+  system,
+  light,
+  dark;
 
-enum GrainBlendMode { softLight, overlay, multiply, screen }
+  ThemeMode get themeMode => switch (this) {
+    ThemeSettings.system => ThemeMode.system,
+    ThemeSettings.light => ThemeMode.light,
+    ThemeSettings.dark => ThemeMode.dark,
+  };
+}
+
+/// Persisted preference keys, defined once so the getters, setters, overlay
+/// payload and reset path can never drift apart.
+abstract final class _PrefsKeys {
+  static const tintColor = 'tint_color';
+  static const tintIntensity = 'tint_intensity';
+  static const noiseIntensity = 'noise_intensity';
+  static const grainScale = 'grain_scale';
+  static const animateGrain = 'animate_grain';
+  static const grainBlend = 'grain_blend';
+  static const theme = 'theme';
+}
 
 class SettingsProvider with ChangeNotifier {
   static const customPresetsKey = 'custom_presets';
 
-  final SharedPreferences? prefs;
-  List<FilterPreset> _customPresets = [];
+  static const _defaultTintColor = 0xFFFFB74D;
+  static const _defaultTintIntensity = 0.15;
+  static const _defaultNoiseIntensity = 0.08;
+  static const _defaultGrainScale = 1.0;
 
-  SettingsProvider(this.prefs) {
-    loadCustomPresets();
+  /// Rapid slider changes are coalesced into one overlay update.
+  static const _overlaySyncDelay = Duration(milliseconds: 80);
+
+  final SharedPreferences? prefs;
+  final OverlayGateway _overlayGateway;
+  List<FilterPreset> _customPresets = [];
+  int _presetRevision = 0;
+  Timer? _overlaySyncTimer;
+
+  SettingsProvider(
+    this.prefs, {
+    OverlayGateway? overlayGateway,
+    bool loadPresets = true,
+  }) : _overlayGateway = overlayGateway ?? const FlutterOverlayGateway() {
+    if (loadPresets) loadCustomPresets();
   }
 
   List<FilterPreset> get customPresets => List.unmodifiable(_customPresets);
+
+  /// Bumped whenever the custom preset list changes.
+  ///
+  /// Lets the presets UI depend on preset edits only, instead of rebuilding on
+  /// every tint/grain slider tick.
+  int get presetRevision => _presetRevision;
 
   /// Loads valid records independently so a damaged record does not discard
   /// other saved presets.
@@ -46,6 +92,7 @@ class SettingsProvider with ChangeNotifier {
         }
       }
       _customPresets = loaded;
+      _presetRevision++;
     } on Object {
       _customPresets = [];
     }
@@ -78,25 +125,27 @@ class SettingsProvider with ChangeNotifier {
 
     final preset = _capturePreset(id, trimmedName);
     _customPresets = [..._customPresets, preset];
+    _presetRevision++;
     await _persistCustomPresets();
     notifyListeners();
     return preset;
   }
 
   Future<void> applyPreset(FilterPreset preset) async {
-    final writes = <Future<bool>>[];
-    if (prefs != null) {
-      writes.addAll([
-        prefs!.setInt('tint_color', preset.tintColor),
-        prefs!.setDouble('tint_intensity', preset.tintIntensity),
-        prefs!.setDouble('noise_intensity', preset.noiseIntensity),
-        prefs!.setDouble('grain_scale', preset.grainScale),
-        prefs!.setBool('animate_grain', preset.animateGrain),
-        prefs!.setInt('grain_blend', preset.grainBlendMode),
+    final p = prefs;
+    if (p != null) {
+      await Future.wait([
+        p.setInt(_PrefsKeys.tintColor, preset.tintColor),
+        p.setDouble(_PrefsKeys.tintIntensity, preset.tintIntensity),
+        p.setDouble(_PrefsKeys.noiseIntensity, preset.noiseIntensity),
+        p.setDouble(_PrefsKeys.grainScale, preset.grainScale),
+        p.setBool(_PrefsKeys.animateGrain, preset.animateGrain),
+        p.setInt(_PrefsKeys.grainBlend, preset.grainBlendMode),
       ]);
     }
-    await Future.wait(writes);
-    await _sync();
+    _overlaySyncTimer?.cancel();
+    notifyListeners();
+    await _pushToOverlay();
   }
 
   Future<bool> updatePreset(String id) async {
@@ -104,6 +153,7 @@ class SettingsProvider with ChangeNotifier {
     if (index < 0) return false;
     final existing = _customPresets[index];
     _customPresets[index] = _capturePreset(existing.id, existing.name);
+    _presetRevision++;
     await _persistCustomPresets();
     notifyListeners();
     return true;
@@ -116,6 +166,7 @@ class SettingsProvider with ChangeNotifier {
       return false;
     }
     _customPresets[index] = _customPresets[index].copyWith(name: trimmedName);
+    _presetRevision++;
     await _persistCustomPresets();
     notifyListeners();
     return true;
@@ -123,8 +174,9 @@ class SettingsProvider with ChangeNotifier {
 
   Future<bool> deletePreset(String id) async {
     final index = _customPresets.indexWhere((preset) => preset.id == id);
-    if (index < 0 || _customPresets[index].isBuiltIn) return false;
+    if (index < 0) return false;
     _customPresets.removeAt(index);
+    _presetRevision++;
     await _persistCustomPresets();
     notifyListeners();
     return true;
@@ -150,56 +202,73 @@ class SettingsProvider with ChangeNotifier {
 
   // Tint Settings
   Color get tintColor =>
-      Color(prefs?.getInt('tint_color') ?? const Color(0xFFFFB74D).toARGB32());
+      Color(prefs?.getInt(_PrefsKeys.tintColor) ?? _defaultTintColor);
 
   set tintColor(Color color) {
-    prefs?.setInt('tint_color', color.toARGB32());
-    _sync();
+    prefs?.setInt(_PrefsKeys.tintColor, color.toARGB32());
+    _scheduleOverlaySync();
   }
 
-  double get tintIntensity => prefs?.getDouble('tint_intensity') ?? 0.15;
+  double get tintIntensity => _clamped(
+    prefs?.getDouble(_PrefsKeys.tintIntensity) ?? _defaultTintIntensity,
+    FilterLimits.minTintIntensity,
+    FilterLimits.maxTintIntensity,
+  );
 
   set tintIntensity(double value) {
-    prefs?.setDouble('tint_intensity', value);
-    _sync();
+    prefs?.setDouble(_PrefsKeys.tintIntensity, value);
+    _scheduleOverlaySync();
   }
 
   // Advanced Noise / Film Grain Settings
-  double get noiseIntensity => prefs?.getDouble('noise_intensity') ?? 0.08;
+  double get noiseIntensity => _clamped(
+    prefs?.getDouble(_PrefsKeys.noiseIntensity) ?? _defaultNoiseIntensity,
+    FilterLimits.minNoiseIntensity,
+    FilterLimits.maxNoiseIntensity,
+  );
 
   set noiseIntensity(double value) {
-    prefs?.setDouble('noise_intensity', value);
-    _sync();
+    prefs?.setDouble(_PrefsKeys.noiseIntensity, value);
+    _scheduleOverlaySync();
   }
 
-  double get grainScale => prefs?.getDouble('grain_scale') ?? 1.0;
+  double get grainScale => _clamped(
+    prefs?.getDouble(_PrefsKeys.grainScale) ?? _defaultGrainScale,
+    FilterLimits.minGrainScale,
+    FilterLimits.maxGrainScale,
+  );
 
   set grainScale(double value) {
-    prefs?.setDouble('grain_scale', value);
-    _sync();
+    prefs?.setDouble(_PrefsKeys.grainScale, value);
+    _scheduleOverlaySync();
   }
 
-  bool get animateGrain => prefs?.getBool('animate_grain') ?? false;
+  bool get animateGrain => prefs?.getBool(_PrefsKeys.animateGrain) ?? false;
 
   set animateGrain(bool value) {
-    prefs?.setBool('animate_grain', value);
-    _sync();
+    prefs?.setBool(_PrefsKeys.animateGrain, value);
+    _scheduleOverlaySync();
   }
 
-  GrainBlendMode get grainBlendMode =>
-      GrainBlendMode.values[prefs?.getInt('grain_blend') ?? 0];
+  GrainBlendMode get grainBlendMode => _enumAt(
+    GrainBlendMode.values,
+    prefs?.getInt(_PrefsKeys.grainBlend),
+    GrainBlendMode.softLight,
+  );
 
   set grainBlendMode(GrainBlendMode mode) {
-    prefs?.setInt('grain_blend', mode.index);
-    _sync();
+    prefs?.setInt(_PrefsKeys.grainBlend, mode.index);
+    _scheduleOverlaySync();
   }
 
-  ThemeSettings get theme =>
-      ThemeSettings.values[prefs?.getInt('theme') ??
-          ThemeSettings.system.index];
+  ThemeSettings get theme => _enumAt(
+    ThemeSettings.values,
+    prefs?.getInt(_PrefsKeys.theme),
+    ThemeSettings.system,
+  );
 
   set theme(ThemeSettings t) {
-    prefs?.setInt('theme', t.index);
+    prefs?.setInt(_PrefsKeys.theme, t.index);
     notifyListeners();
   }
 
@@ -213,47 +282,111 @@ class SettingsProvider with ChangeNotifier {
   };
 
   void applyFromPayload(Map<String, dynamic> data) {
-    if (data.containsKey('tintColor')) {
-      prefs?.setInt('tint_color', data['tintColor']);
-    }
-    if (data.containsKey('tintIntensity')) {
-      prefs?.setDouble(
-        'tint_intensity',
-        (data['tintIntensity'] as num).toDouble(),
-      );
-    }
-    if (data.containsKey('noiseIntensity')) {
-      prefs?.setDouble(
-        'noise_intensity',
-        (data['noiseIntensity'] as num).toDouble(),
-      );
-    }
-    if (data.containsKey('grainScale')) {
-      prefs?.setDouble('grain_scale', (data['grainScale'] as num).toDouble());
-    }
-    if (data.containsKey('animateGrain')) {
-      prefs?.setBool('animate_grain', data['animateGrain'] as bool);
-    }
-    if (data.containsKey('grainBlend')) {
-      prefs?.setInt('grain_blend', data['grainBlend'] as int);
+    final p = prefs;
+    if (p != null) {
+      final color = data['tintColor'];
+      if (color is int) {
+        p.setInt(_PrefsKeys.tintColor, color);
+      }
+
+      final tint = data['tintIntensity'];
+      if (tint is num && tint.toDouble().isFinite) {
+        p.setDouble(
+          _PrefsKeys.tintIntensity,
+          _clamped(
+            tint.toDouble(),
+            FilterLimits.minTintIntensity,
+            FilterLimits.maxTintIntensity,
+          ),
+        );
+      }
+
+      final noise = data['noiseIntensity'];
+      if (noise is num && noise.toDouble().isFinite) {
+        p.setDouble(
+          _PrefsKeys.noiseIntensity,
+          _clamped(
+            noise.toDouble(),
+            FilterLimits.minNoiseIntensity,
+            FilterLimits.maxNoiseIntensity,
+          ),
+        );
+      }
+
+      final scale = data['grainScale'];
+      if (scale is num && scale.toDouble().isFinite) {
+        p.setDouble(
+          _PrefsKeys.grainScale,
+          _clamped(
+            scale.toDouble(),
+            FilterLimits.minGrainScale,
+            FilterLimits.maxGrainScale,
+          ),
+        );
+      }
+
+      final animate = data['animateGrain'];
+      if (animate is bool) {
+        p.setBool(_PrefsKeys.animateGrain, animate);
+      }
+
+      final blend = data['grainBlend'];
+      if (blend is int && blend >= 0 && blend < FilterLimits.blendModeCount) {
+        p.setInt(_PrefsKeys.grainBlend, blend);
+      }
     }
     notifyListeners();
   }
 
-  Future<void> _sync() async {
+  /// Notifies listeners immediately (for the live preview) and pushes the
+  /// latest values to the overlay after the user pauses.
+  void _scheduleOverlaySync() {
     notifyListeners();
-    if (await FlutterOverlayWindow.isActive()) {
-      await FlutterOverlayWindow.shareData(jsonEncode(toOverlayPayload()));
+    _overlaySyncTimer?.cancel();
+    _overlaySyncTimer = Timer(
+      _overlaySyncDelay,
+      () => unawaited(_pushToOverlay()),
+    );
+  }
+
+  Future<void> _pushToOverlay() async {
+    try {
+      if (!await _overlayGateway.isActive()) return;
+      await _overlayGateway.shareData(toOverlayPayload());
+    } on Object catch (error) {
+      // The overlay may be closing; the next change will retry.
+      log('Overlay sync failed: $error');
     }
   }
 
   Future<void> resetSettings() async {
-    await prefs?.remove('noise_intensity');
-    await prefs?.remove('tint_color');
-    await prefs?.remove('tint_intensity');
-    await prefs?.remove('grain_scale');
-    await prefs?.remove('animate_grain');
-    await prefs?.remove('grain_blend');
-    _sync();
+    final p = prefs;
+    if (p != null) {
+      await Future.wait([
+        p.remove(_PrefsKeys.noiseIntensity),
+        p.remove(_PrefsKeys.tintColor),
+        p.remove(_PrefsKeys.tintIntensity),
+        p.remove(_PrefsKeys.grainScale),
+        p.remove(_PrefsKeys.animateGrain),
+        p.remove(_PrefsKeys.grainBlend),
+      ]);
+    }
+    _overlaySyncTimer?.cancel();
+    notifyListeners();
+    await _pushToOverlay();
+  }
+
+  static double _clamped(double value, double min, double max) =>
+      value.isFinite ? value.clamp(min, max).toDouble() : min;
+
+  static T _enumAt<T extends Enum>(List<T> values, int? index, T fallback) =>
+      index != null && index >= 0 && index < values.length
+          ? values[index]
+          : fallback;
+
+  @override
+  void dispose() {
+    _overlaySyncTimer?.cancel();
+    super.dispose();
   }
 }

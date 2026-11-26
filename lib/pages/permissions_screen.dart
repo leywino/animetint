@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:animetint/pages/home_screen.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -10,24 +12,46 @@ class PermissionScreen extends StatefulWidget {
   State<PermissionScreen> createState() => _PermissionScreenState();
 }
 
-class _PermissionScreenState extends State<PermissionScreen> {
+class _PermissionScreenState extends State<PermissionScreen>
+    with WidgetsBindingObserver {
   bool _overlayGranted = false;
   bool _batteryGranted = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkPermissions();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The user may have granted a permission in system settings and returned.
+    if (state == AppLifecycleState.resumed) {
+      _checkPermissions();
+    }
+  }
+
   Future<void> _checkPermissions() async {
-    _overlayGranted = await Permission.systemAlertWindow.isGranted;
-    _batteryGranted = await Permission.ignoreBatteryOptimizations.isGranted;
-    if (mounted) setState(() {});
+    final overlayGranted = await Permission.systemAlertWindow.isGranted;
+    final batteryGranted =
+        await Permission.ignoreBatteryOptimizations.isGranted;
+    if (!mounted) return;
+    setState(() {
+      _overlayGranted = overlayGranted;
+      _batteryGranted = batteryGranted;
+    });
   }
 
   Future<void> _requestOverlayPermission() async {
     final status = await Permission.systemAlertWindow.request();
+    if (!mounted) return;
     setState(() => _overlayGranted = status.isGranted);
     if (status.isPermanentlyDenied) {
       _openAppSettingsDialog("Overlay Permission");
@@ -36,6 +60,7 @@ class _PermissionScreenState extends State<PermissionScreen> {
 
   Future<void> _requestBatteryPermission() async {
     final status = await Permission.ignoreBatteryOptimizations.request();
+    if (!mounted) return;
     setState(() => _batteryGranted = status.isGranted);
     if (status.isPermanentlyDenied) {
       _openAppSettingsDialog("Battery Optimization");
@@ -45,25 +70,26 @@ class _PermissionScreenState extends State<PermissionScreen> {
   void _openAppSettingsDialog(String permissionName) {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("$permissionName Required"),
-        content: Text(
-          "To enable $permissionName, please open settings and grant the required permission.",
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text("Cancel"),
+      builder:
+          (context) => AlertDialog(
+            title: Text("$permissionName Required"),
+            content: Text(
+              "To enable $permissionName, please open settings and grant the required permission.",
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text("Cancel"),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  Navigator.pop(context);
+                  await openAppSettings();
+                },
+                child: const Text("Open Settings"),
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(context);
-              await openAppSettings();
-            },
-            child: const Text("Open Settings"),
-          ),
-        ],
-      ),
     );
   }
 
@@ -84,67 +110,88 @@ class _PermissionScreenState extends State<PermissionScreen> {
 
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(16),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Scroll on short screens while keeping the button at the bottom
+            // when there is room.
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(24.0),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: math.max(0.0, constraints.maxHeight - 48),
                 ),
-                child: Icon(
-                  Icons.layers_rounded,
-                  size: 40,
-                  color: colorScheme.onPrimaryContainer,
-                ),
-              ),
-              const SizedBox(height: 24),
-              Text(
-                "Welcome to AnimeTint",
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 20),
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: colorScheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Icon(
+                            Icons.layers_rounded,
+                            size: 40,
+                            color: colorScheme.onPrimaryContainer,
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        Text(
+                          "Welcome to AnimeTint",
+                          style: Theme.of(context).textTheme.headlineMedium
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          "To overlay custom screen filters and reduce eye strain smoothly, we need a couple of permissions.",
+                          style: Theme.of(context).textTheme.bodyLarge
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 32),
+                        _buildPermissionTile(
+                          title: "Display over other apps",
+                          subtitle:
+                              "Mandatory for applying the color & noise filter.",
+                          isGranted: _overlayGranted,
+                          onPressed: _requestOverlayPermission,
+                        ),
+                        const SizedBox(height: 16),
+                        _buildPermissionTile(
+                          title: "Ignore battery optimizations",
+                          subtitle:
+                              "Recommended to keep the overlay active seamlessly.",
+                          isGranted: _batteryGranted,
+                          onPressed: _requestBatteryPermission,
+                        ),
+                      ],
                     ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                "To overlay custom screen filters and reduce eye strain smoothly, we need a couple of permissions.",
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 24),
+                      child: FilledButton(
+                        onPressed: _overlayGranted ? _completeSetup : null,
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                          minimumSize: const Size(double.infinity, 50),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: const Text(
+                          "Get Started",
+                          style: TextStyle(fontSize: 16),
+                        ),
+                      ),
                     ),
-              ),
-              const SizedBox(height: 32),
-              _buildPermissionTile(
-                title: "Display over other apps",
-                subtitle: "Mandatory for applying the color & noise filter.",
-                isGranted: _overlayGranted,
-                onPressed: _requestOverlayPermission,
-              ),
-              const SizedBox(height: 16),
-              _buildPermissionTile(
-                title: "Ignore battery optimizations",
-                subtitle: "Recommended to keep the overlay active seamlessly.",
-                isGranted: _batteryGranted,
-                onPressed: _requestBatteryPermission,
-              ),
-              const Spacer(),
-              FilledButton(
-                onPressed: _overlayGranted ? _completeSetup : null,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  minimumSize: const Size(double.infinity, 50),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
+                  ],
                 ),
-                child: const Text("Get Started", style: TextStyle(fontSize: 16)),
               ),
-              const SizedBox(height: 12),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -158,7 +205,9 @@ class _PermissionScreenState extends State<PermissionScreen> {
   }) {
     return Card(
       elevation: 0,
-      color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+      color: Theme.of(
+        context,
+      ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -167,12 +216,13 @@ class _PermissionScreenState extends State<PermissionScreen> {
           padding: const EdgeInsets.only(top: 4),
           child: Text(subtitle),
         ),
-        trailing: isGranted
-            ? const Icon(Icons.check_circle, color: Colors.green, size: 28)
-            : FilledButton.tonal(
-                onPressed: onPressed,
-                child: const Text("Grant"),
-              ),
+        trailing:
+            isGranted
+                ? const Icon(Icons.check_circle, color: Colors.green, size: 28)
+                : FilledButton.tonal(
+                  onPressed: onPressed,
+                  child: const Text("Grant"),
+                ),
       ),
     );
   }

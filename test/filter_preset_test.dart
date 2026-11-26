@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:ui' show Color;
 
+import 'package:animetint/controller/overlay_gateway.dart';
 import 'package:animetint/controller/settings_provider.dart';
+import 'package:animetint/models/filter_limits.dart';
 import 'package:animetint/models/filter_preset.dart';
-import 'package:flutter/services.dart';
+import 'package:animetint/models/grain_blend_mode.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -25,6 +28,63 @@ void main() {
       jsonDecode(jsonEncode(preset.toJson())),
     );
     expect(decoded.toJson(), preset.toJson());
+  });
+
+  test('preset copyWith replaces every field', () {
+    const preset = FilterPreset(
+      id: 'custom-1',
+      name: 'Paper',
+      tintColor: 0xFF123456,
+      tintIntensity: 0.2,
+      noiseIntensity: 0.3,
+      grainScale: 1.7,
+      animateGrain: false,
+      grainBlendMode: 0,
+    );
+
+    final updated = preset.copyWith(
+      id: 'custom-2',
+      name: 'Ink',
+      tintColor: 0xFF000000,
+      tintIntensity: 0.4,
+      noiseIntensity: 0.5,
+      grainScale: 2.0,
+      animateGrain: true,
+      grainBlendMode: 3,
+      isBuiltIn: true,
+    );
+    expect(updated.id, 'custom-2');
+    expect(updated.name, 'Ink');
+    expect(updated.tintColor, 0xFF000000);
+    expect(updated.tintIntensity, 0.4);
+    expect(updated.noiseIntensity, 0.5);
+    expect(updated.grainScale, 2.0);
+    expect(updated.animateGrain, isTrue);
+    expect(updated.grainBlendMode, 3);
+    expect(updated.isBuiltIn, isTrue);
+  });
+
+  test('defaults are used when nothing is stored', () async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = SettingsProvider(await SharedPreferences.getInstance());
+
+    expect(provider.tintColor.toARGB32(), 0xFFFFB74D);
+    expect(provider.tintIntensity, 0.15);
+    expect(provider.noiseIntensity, 0.08);
+    expect(provider.grainScale, 1.0);
+    expect(provider.animateGrain, isFalse);
+    expect(provider.grainBlendMode, GrainBlendMode.softLight);
+    expect(provider.theme, ThemeSettings.system);
+    provider.dispose();
+  });
+
+  test('out-of-range enum prefs fall back to defaults', () async {
+    SharedPreferences.setMockInitialValues({'grain_blend': 99, 'theme': -1});
+    final provider = SettingsProvider(await SharedPreferences.getInstance());
+
+    expect(provider.grainBlendMode, GrainBlendMode.softLight);
+    expect(provider.theme, ThemeSettings.system);
+    provider.dispose();
   });
 
   test(
@@ -59,27 +119,8 @@ void main() {
     () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
-      final provider = SettingsProvider(prefs);
-      var activeChecks = 0;
-      var overlayMessages = 0;
-      const methodChannel = MethodChannel('x-slayer/overlay_channel');
-      const messageChannel = BasicMessageChannel<dynamic>(
-        'x-slayer/overlay_messenger',
-        JSONMessageCodec(),
-      );
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(methodChannel, (call) async {
-            if (call.method == 'isOverlayActive') {
-              activeChecks++;
-              return true;
-            }
-            return null;
-          });
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMessageHandler(messageChannel.name, (message) async {
-            overlayMessages++;
-            return null;
-          });
+      final gateway = _FakeOverlayGateway();
+      final provider = SettingsProvider(prefs, overlayGateway: gateway);
 
       const preset = FilterPreset(
         id: 'test',
@@ -107,13 +148,69 @@ void main() {
         'animateGrain': true,
         'grainBlend': 3,
       });
-      expect(activeChecks, 1);
-      expect(overlayMessages, 1);
+      expect(gateway.activeChecks, 1);
+      expect(gateway.shares, 1);
+      expect(gateway.lastPayload, provider.toOverlayPayload());
 
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(methodChannel, null);
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMessageHandler(messageChannel.name, null);
+      provider.dispose();
+    },
+  );
+
+  test('rapid changes are coalesced into a single overlay sync', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gateway = _FakeOverlayGateway();
+    final provider = SettingsProvider(prefs, overlayGateway: gateway);
+
+    provider.tintIntensity = 0.2;
+    provider.noiseIntensity = 0.1;
+    provider.grainScale = 1.5;
+
+    expect(gateway.shares, 0);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    expect(gateway.shares, 1);
+    expect(gateway.lastPayload?['tintIntensity'], 0.2);
+    expect(gateway.lastPayload?['noiseIntensity'], 0.1);
+    expect(gateway.lastPayload?['grainScale'], 1.5);
+    provider.dispose();
+  });
+
+  test('does not push to the overlay when it is inactive', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gateway = _FakeOverlayGateway(active: false);
+    final provider = SettingsProvider(prefs, overlayGateway: gateway);
+
+    provider.tintIntensity = 0.3;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    expect(gateway.activeChecks, 1);
+    expect(gateway.shares, 0);
+    provider.dispose();
+  });
+
+  test(
+    'applyFromPayload ignores bad types and clamps out-of-range values',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final provider = SettingsProvider(await SharedPreferences.getInstance());
+
+      provider.applyFromPayload({
+        'tintColor': 'not-a-color',
+        'tintIntensity': 2.0,
+        'noiseIntensity': -1.0,
+        'grainScale': double.nan,
+        'animateGrain': 'yes',
+        'grainBlend': 99,
+      });
+
+      expect(provider.tintColor.toARGB32(), 0xFFFFB74D);
+      expect(provider.tintIntensity, FilterLimits.maxTintIntensity);
+      expect(provider.noiseIntensity, FilterLimits.minNoiseIntensity);
+      expect(provider.grainScale, 1.0);
+      expect(provider.animateGrain, isFalse);
+      expect(provider.grainBlendMode, GrainBlendMode.softLight);
       provider.dispose();
     },
   );
@@ -193,4 +290,25 @@ void main() {
       1.1,
     ]);
   });
+}
+
+class _FakeOverlayGateway implements OverlayGateway {
+  _FakeOverlayGateway({this.active = true});
+
+  final bool active;
+  int activeChecks = 0;
+  int shares = 0;
+  Map<String, dynamic>? lastPayload;
+
+  @override
+  Future<bool> isActive() async {
+    activeChecks++;
+    return active;
+  }
+
+  @override
+  Future<void> shareData(Map<String, dynamic> payload) async {
+    shares++;
+    lastPayload = payload;
+  }
 }
