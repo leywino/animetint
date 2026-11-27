@@ -56,36 +56,46 @@ class FilterPreset {
         name is! String ||
         name.trim().isEmpty ||
         color is! int ||
-        color < 0 ||
-        color > 0xFFFFFFFF ||
         tint is! num ||
         !tint.toDouble().isFinite ||
-        tint < FilterLimits.minTintIntensity ||
-        tint > FilterLimits.maxTintIntensity ||
         noise is! num ||
         !noise.toDouble().isFinite ||
-        noise < FilterLimits.minNoiseIntensity ||
-        noise > FilterLimits.maxNoiseIntensity ||
         scale is! num ||
         !scale.toDouble().isFinite ||
-        scale < FilterLimits.minGrainScale ||
-        scale > FilterLimits.maxGrainScale ||
         animate is! bool ||
-        blend is! int ||
-        blend < 0 ||
-        blend >= FilterLimits.blendModeCount) {
+        blend is! int) {
       throw const FormatException('Invalid filter preset');
     }
 
+    // Values written by older versions (or by a future version with wider
+    // ranges) are clamped instead of dropping the whole preset.
     return FilterPreset(
       id: id,
       name: name.trim(),
-      tintColor: color,
-      tintIntensity: tint.toDouble(),
-      noiseIntensity: noise.toDouble(),
-      grainScale: scale.toDouble(),
+      tintColor: color.clamp(0, 0xFFFFFFFF).toInt(),
+      tintIntensity:
+          tint
+              .toDouble()
+              .clamp(
+                FilterLimits.minTintIntensity,
+                FilterLimits.maxTintIntensity,
+              )
+              .toDouble(),
+      noiseIntensity:
+          noise
+              .toDouble()
+              .clamp(
+                FilterLimits.minNoiseIntensity,
+                FilterLimits.maxNoiseIntensity,
+              )
+              .toDouble(),
+      grainScale:
+          scale
+              .toDouble()
+              .clamp(FilterLimits.minGrainScale, FilterLimits.maxGrainScale)
+              .toDouble(),
       animateGrain: animate,
-      grainBlendMode: blend,
+      grainBlendMode: blend.clamp(0, FilterLimits.blendModeCount - 1).toInt(),
     );
   }
 

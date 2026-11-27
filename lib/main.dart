@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:developer';
 import 'package:animetint/components/overlay.dart';
 import 'package:animetint/pages/home_screen.dart';
@@ -36,10 +37,46 @@ class MyApp extends StatelessWidget {
 }
 
 /// Watches only the theme, so tint/grain changes do not rebuild the app shell.
-class _AppRoot extends StatelessWidget {
+class _AppRoot extends StatefulWidget {
   final bool firstLaunchCompleted;
 
   const _AppRoot({required this.firstLaunchCompleted});
+
+  @override
+  State<_AppRoot> createState() => _AppRootState();
+}
+
+class _AppRootState extends State<_AppRoot> with WidgetsBindingObserver {
+  static const _seedColor = Color(0xFFFFB74D);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Push the last debounced filter values before the process can be frozen.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      unawaited(context.read<SettingsProvider>().flushOverlaySync());
+    }
+  }
+
+  ThemeData _buildTheme(Brightness brightness) => ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: _seedColor,
+      brightness: brightness,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -50,10 +87,12 @@ class _AppRoot extends StatelessWidget {
       title: 'AnimeTint',
       debugShowCheckedModeBanner: false,
       themeMode: theme.themeMode,
-      darkTheme: ThemeData.dark(useMaterial3: true),
-      theme: ThemeData.light(useMaterial3: true),
+      darkTheme: _buildTheme(Brightness.dark),
+      theme: _buildTheme(Brightness.light),
       home:
-          firstLaunchCompleted ? const HomeScreen() : const PermissionScreen(),
+          widget.firstLaunchCompleted
+              ? const HomeScreen()
+              : const PermissionScreen(),
     );
   }
 }

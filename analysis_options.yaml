@@ -2,4 +2,13 @@ analyzer:
   exclude:
     - build/**
     - android/**
+  language:
+    strict-casts: true
+    strict-raw-types: true
+
 include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    - unawaited_futures
+    - discarded_futures

@@ -25,7 +25,7 @@ void main() {
     );
 
     final decoded = FilterPreset.fromJson(
-      jsonDecode(jsonEncode(preset.toJson())),
+      Map<String, dynamic>.from(jsonDecode(jsonEncode(preset.toJson())) as Map),
     );
     expect(decoded.toJson(), preset.toJson());
   });
@@ -253,6 +253,146 @@ void main() {
     },
   );
 
+  test('an out-of-range stored preset is clamped instead of discarded', () {
+    final preset = FilterPreset.fromJson({
+      'id': 'legacy',
+      'name': 'Legacy',
+      'tintColor': -5,
+      'tintIntensity': 2,
+      'noiseIntensity': -1,
+      'grainScale': 99,
+      'animateGrain': true,
+      'grainBlendMode': 99,
+    });
+
+    expect(preset.tintColor, 0);
+    expect(preset.tintIntensity, FilterLimits.maxTintIntensity);
+    expect(preset.noiseIntensity, FilterLimits.minNoiseIntensity);
+    expect(preset.grainScale, FilterLimits.maxGrainScale);
+    expect(preset.grainBlendMode, FilterLimits.blendModeCount - 1);
+  });
+
+  test('versioned preset documents load and are rewritten on save', () async {
+    const preset = FilterPreset(
+      id: 'custom-versioned',
+      name: 'Versioned',
+      tintColor: 0xFF112233,
+      tintIntensity: 0.2,
+      noiseIntensity: 0.1,
+      grainScale: 1,
+      animateGrain: false,
+      grainBlendMode: 0,
+    );
+    SharedPreferences.setMockInitialValues({
+      SettingsProvider.customPresetsKey: jsonEncode({
+        'version': SettingsProvider.presetStorageVersion,
+        'presets': [preset.toJson()],
+      }),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final provider = SettingsProvider(prefs);
+
+    expect(provider.customPresets.single.id, preset.id);
+    await provider.saveCurrentAsPreset('Another');
+    final stored =
+        jsonDecode(prefs.getString(SettingsProvider.customPresetsKey)!)
+            as Map<String, dynamic>;
+    expect(stored['version'], SettingsProvider.presetStorageVersion);
+    expect((stored['presets'] as List<dynamic>), hasLength(2));
+    provider.dispose();
+  });
+
+  test('invalid records are reported and cleared on request', () async {
+    SharedPreferences.setMockInitialValues({
+      SettingsProvider.customPresetsKey: jsonEncode([
+        {'id': 'broken', 'name': 'Broken'},
+      ]),
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final provider = SettingsProvider(prefs);
+
+    expect(provider.presetLoadIssueCount, 1);
+    await provider.clearPresetLoadIssues();
+    expect(provider.presetLoadIssueCount, 0);
+    final stored =
+        jsonDecode(prefs.getString(SettingsProvider.customPresetsKey)!)
+            as Map<String, dynamic>;
+    expect(stored['presets'] as List<dynamic>, isEmpty);
+    provider.dispose();
+  });
+
+  test(
+    'flushOverlaySync sends the pending debounced state immediately',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final gateway = _FakeOverlayGateway();
+      final provider = SettingsProvider(prefs, overlayGateway: gateway);
+
+      provider.tintIntensity = 0.2;
+      expect(gateway.shares, 0);
+      await provider.flushOverlaySync();
+
+      expect(gateway.shares, 1);
+      expect(gateway.lastPayload?['tintIntensity'], 0.2);
+      provider.dispose();
+    },
+  );
+
+  test('enableOverlay shows the window and pushes the first payload', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gateway = _FakeOverlayGateway(active: false);
+    final provider = SettingsProvider(prefs, overlayGateway: gateway);
+
+    await provider.enableOverlay();
+
+    expect(gateway.shows, 1);
+    expect(gateway.shares, 1);
+    expect(gateway.lastPayload, provider.toOverlayPayload());
+
+    await provider.disableOverlay();
+    expect(gateway.hides, 1);
+    provider.dispose();
+  });
+
+  test('activePreset tracks exact matches and modified settings', () async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = SettingsProvider(await SharedPreferences.getInstance());
+
+    expect(provider.activePreset, isNull);
+    final preset = FilterPreset.builtIns.first;
+    await provider.applyPreset(preset);
+    expect(provider.activePreset?.id, preset.id);
+
+    provider.tintIntensity =
+        preset.tintIntensity == FilterLimits.maxTintIntensity
+            ? FilterLimits.minTintIntensity
+            : FilterLimits.maxTintIntensity;
+    expect(provider.activePreset, isNull);
+    provider.dispose();
+  });
+
+  test('a deleted preset can be restored at its original position', () async {
+    SharedPreferences.setMockInitialValues({});
+    final provider = SettingsProvider(await SharedPreferences.getInstance());
+    final first = await provider.saveCurrentAsPreset('First');
+    await provider.saveCurrentAsPreset('Second');
+    final index = provider.customPresets.indexWhere(
+      (preset) => preset.id == first!.id,
+    );
+
+    await provider.deletePreset(first!.id);
+    expect(provider.customPresets.map((preset) => preset.name), ['Second']);
+
+    expect(await provider.restorePreset(first, index: index), isTrue);
+    expect(provider.customPresets.map((preset) => preset.name), [
+      'First',
+      'Second',
+    ]);
+    provider.dispose();
+  });
+
   test('built-in preset values remain unchanged', () {
     expect(FilterPreset.builtIns.map((preset) => preset.name), [
       '90s Cel Anime',
@@ -295,9 +435,11 @@ void main() {
 class _FakeOverlayGateway implements OverlayGateway {
   _FakeOverlayGateway({this.active = true});
 
-  final bool active;
+  bool active;
   int activeChecks = 0;
   int shares = 0;
+  int shows = 0;
+  int hides = 0;
   Map<String, dynamic>? lastPayload;
 
   @override
@@ -307,8 +449,21 @@ class _FakeOverlayGateway implements OverlayGateway {
   }
 
   @override
-  Future<void> shareData(Map<String, dynamic> payload) async {
+  Future<bool> shareData(Map<String, dynamic> payload) async {
     shares++;
     lastPayload = payload;
+    return true;
+  }
+
+  @override
+  Future<void> show() async {
+    shows++;
+    active = true;
+  }
+
+  @override
+  Future<void> hide() async {
+    hides++;
+    active = false;
   }
 }

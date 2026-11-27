@@ -24,7 +24,8 @@ class ProceduralFilmGrain extends StatefulWidget {
   State<ProceduralFilmGrain> createState() => _ProceduralFilmGrainState();
 }
 
-class _ProceduralFilmGrainState extends State<ProceduralFilmGrain> {
+class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
+    with WidgetsBindingObserver {
   static const int _tileSize = 256;
   static const Duration _frameDuration = Duration(milliseconds: 42); // ~24fps
 
@@ -32,28 +33,43 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain> {
   final Random _rng = Random();
   final ValueNotifier<Offset> _jitter = ValueNotifier(Offset.zero);
   Timer? _jitterTimer;
+  bool _appActive = true;
+
+  bool get _shouldAnimate =>
+      widget.animate && widget.intensity > 0.001 && _appActive;
 
   @override
   void initState() {
     super.initState();
-    _generateNoiseTile();
-    if (widget.animate) _startJitter();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_generateNoiseTile());
+    _updateJitter();
   }
 
   @override
   void didUpdateWidget(covariant ProceduralFilmGrain oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.animate != oldWidget.animate) {
-      if (widget.animate) {
-        _startJitter();
-      } else {
-        _stopJitter();
-      }
+    _updateJitter();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (active == _appActive) return;
+    _appActive = active;
+    _updateJitter();
+  }
+
+  void _updateJitter() {
+    if (_shouldAnimate) {
+      _startJitter();
+    } else {
+      _stopJitter();
     }
   }
 
   void _startJitter() {
-    _jitterTimer?.cancel();
+    if (_jitterTimer != null) return;
     // 24fps celluloid film cadence.
     _jitterTimer = Timer.periodic(_frameDuration, (_) {
       _jitter.value = Offset(
@@ -66,7 +82,9 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain> {
   void _stopJitter() {
     _jitterTimer?.cancel();
     _jitterTimer = null;
-    _jitter.value = Offset.zero;
+    if (_jitter.value != Offset.zero) {
+      _jitter.value = Offset.zero;
+    }
   }
 
   Future<void> _generateNoiseTile() async {
@@ -117,6 +135,7 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _jitterTimer?.cancel();
     _jitter.dispose();
     _noiseTile?.dispose();

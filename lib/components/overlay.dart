@@ -16,12 +16,12 @@ class OverlayScreen extends StatefulWidget {
 }
 
 class _OverlayScreenState extends State<OverlayScreen> {
-  StreamSubscription? _subscription;
+  StreamSubscription<dynamic>? _subscription;
 
   @override
   void initState() {
     super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     SystemChrome.setSystemUIOverlayStyle(
       const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
@@ -37,8 +37,14 @@ class _OverlayScreenState extends State<OverlayScreen> {
     _subscription = FlutterOverlayWindow.overlayListener.listen((event) {
       if (event is String && mounted) {
         try {
-          final Map<String, dynamic> data = jsonDecode(event);
-          context.read<SettingsProvider>().applyFromPayload(data);
+          final decoded = jsonDecode(event);
+          if (decoded is Map<String, dynamic>) {
+            context.read<SettingsProvider>().applyFromPayload(decoded);
+          } else if (decoded is Map) {
+            context.read<SettingsProvider>().applyFromPayload(
+              Map<String, dynamic>.from(decoded),
+            );
+          }
         } catch (e) {
           log("Overlay sync parse error: $e");
         }
@@ -48,7 +54,8 @@ class _OverlayScreenState extends State<OverlayScreen> {
 
   @override
   void dispose() {
-    _subscription?.cancel();
+    final subscription = _subscription;
+    if (subscription != null) unawaited(subscription.cancel());
     super.dispose();
   }
 

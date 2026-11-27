@@ -1,4 +1,5 @@
-import 'dart:convert';
+import 'dart:async';
+
 import 'package:animetint/components/film_grain_painter.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/controller/tile_controller.dart';
@@ -6,9 +7,22 @@ import 'package:animetint/models/filter_limits.dart';
 import 'package:animetint/models/filter_preset.dart';
 import 'package:animetint/models/grain_blend_mode.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+
+/// Everything the live preview needs, so it only rebuilds when a filter value
+/// actually changes instead of on every provider notification.
+typedef _PreviewValues =
+    ({
+      Color tintColor,
+      double tintIntensity,
+      double noiseIntensity,
+      double grainScale,
+      bool animateGrain,
+      GrainBlendMode blendMode,
+    });
+
+enum _MenuAction { addTile, appearance, reset }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -20,16 +34,19 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isOverlayActive = false;
   bool _isToggling = false;
+  Timer? _statusPollTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _fetchOverlayStatus();
+    unawaited(_fetchOverlayStatus());
+    _startStatusPolling();
   }
 
   @override
   void dispose() {
+    _stopStatusPolling();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -39,13 +56,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Re-sync when returning to the app: the overlay may have been toggled
     // from the Quick Settings tile or killed while backgrounded.
     if (state == AppLifecycleState.resumed) {
-      _fetchOverlayStatus();
+      unawaited(_fetchOverlayStatus());
+      _startStatusPolling();
+    } else {
+      _stopStatusPolling();
     }
   }
 
+  /// Quick Settings can change the overlay without a lifecycle event, so poll
+  /// while this screen is in the foreground. The interval is deliberately
+  /// coarse; it only notices external changes.
+  void _startStatusPolling() {
+    _statusPollTimer ??= Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _fetchOverlayStatus(),
+    );
+  }
+
+  void _stopStatusPolling() {
+    _statusPollTimer?.cancel();
+    _statusPollTimer = null;
+  }
+
   Future<void> _fetchOverlayStatus() async {
-    bool isActive = await TileController.isOverlayActive();
-    if (mounted) setState(() => _isOverlayActive = isActive);
+    if (!mounted) return;
+    final isActive = await context.read<SettingsProvider>().isOverlayActive();
+    if (!mounted || isActive == _isOverlayActive) return;
+    setState(() => _isOverlayActive = isActive);
   }
 
   Future<void> _toggleOverlay(bool isEnabled, SettingsProvider provider) async {
@@ -54,19 +91,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     try {
       if (isEnabled) {
-        await FlutterOverlayWindow.showOverlay(
-          height: WindowSize.fullCover,
-          width: WindowSize.matchParent,
-          flag: OverlayFlag.clickThrough,
-          overlayTitle: "AnimeTint",
-          overlayContent: "Screen filter active",
-          enableDrag: false,
-          visibility: NotificationVisibility.visibilityPublic,
-        );
-        // Push the latest state once the overlay isolate is listening.
-        await _pushOverlayState(provider);
+        await provider.enableOverlay();
       } else {
-        await FlutterOverlayWindow.closeOverlay();
+        await provider.disableOverlay();
       }
     } on Object catch (error) {
       debugPrint('Overlay toggle failed: $error');
@@ -86,26 +113,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } finally {
       // Reflect the real native state and refresh the Quick Settings tile.
       await _fetchOverlayStatus();
-      await TileController.requestTileRefresh();
+      // Best-effort: a missing/busy tile service must not block the toggle.
+      unawaited(TileController.requestTileRefresh());
       if (mounted) setState(() => _isToggling = false);
     }
-  }
-
-  /// The overlay isolate needs a moment to register its message listener, so
-  /// retry until the channel acknowledges the payload instead of guessing
-  /// with a fixed delay.
-  Future<void> _pushOverlayState(SettingsProvider provider) async {
-    final payload = jsonEncode(provider.toOverlayPayload());
-    for (var attempt = 0; attempt < 20; attempt++) {
-      try {
-        final reply = await FlutterOverlayWindow.shareData(payload);
-        if (reply != null) return;
-      } on PlatformException {
-        // Overlay engine is not attached yet.
-      }
-      await Future.delayed(const Duration(milliseconds: 50));
-    }
-    debugPrint('Overlay state was not acknowledged by the overlay isolate');
   }
 
   Future<void> _addTile() async {
@@ -123,11 +134,98 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _openAppearanceSheet(SettingsProvider settings) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder:
+          (sheetContext) => SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
+              child: ListenableBuilder(
+                listenable: settings,
+                builder:
+                    (context, _) => Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: Text(
+                            'Appearance',
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        _themeTile(
+                          settings,
+                          ThemeSettings.system,
+                          Icons.brightness_auto_rounded,
+                          'Follow system',
+                          'Match the device light or dark theme.',
+                        ),
+                        _themeTile(
+                          settings,
+                          ThemeSettings.light,
+                          Icons.light_mode_rounded,
+                          'Light',
+                          'Always use the light theme.',
+                        ),
+                        _themeTile(
+                          settings,
+                          ThemeSettings.dark,
+                          Icons.dark_mode_rounded,
+                          'Dark',
+                          'Always use the dark theme.',
+                        ),
+                      ],
+                    ),
+              ),
+            ),
+          ),
+    );
+  }
+
+  Widget _themeTile(
+    SettingsProvider settings,
+    ThemeSettings value,
+    IconData icon,
+    String title,
+    String subtitle,
+  ) {
+    final selected = settings.theme == value;
+    return ListTile(
+      selected: selected,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing:
+          selected
+              ? Icon(
+                Icons.check_circle_rounded,
+                color: Theme.of(context).colorScheme.primary,
+              )
+              : null,
+      onTap: () => settings.theme = value,
+    );
+  }
+
+  Future<void> _confirmReset(SettingsProvider settings) async {
+    final confirmed = await _confirmAction(
+      title: 'Reset all settings?',
+      message:
+          'Tint, grain and animation values will return to their defaults. '
+          'Your saved presets are kept.',
+      confirmLabel: 'Reset',
+    );
+    if (!confirmed) return;
+    await settings.resetSettings();
+    if (mounted) _showPresetMessage('Settings reset to defaults.');
+  }
+
   @override
   Widget build(BuildContext context) {
-    final settings = context.watch<SettingsProvider>();
-    final colorScheme = Theme.of(context).colorScheme;
-
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -135,27 +233,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
-          IconButton(
-            tooltip: "Add Quick Settings tile",
-            icon: const Icon(Icons.add_to_home_screen_rounded),
-            onPressed: _addTile,
-          ),
-          IconButton(
-            tooltip: "Reset to defaults",
-            icon: const Icon(Icons.restore),
-            onPressed: () async {
-              await settings.resetSettings();
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text("Settings reset to default"),
-                  duration: Duration(seconds: 1),
-                ),
-              );
-            },
-          ),
           Padding(
-            padding: const EdgeInsets.only(right: 12),
+            padding: const EdgeInsets.only(right: 4),
             child: Tooltip(
               message:
                   _isOverlayActive
@@ -164,151 +243,178 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: Switch(
                 value: _isOverlayActive,
                 onChanged:
-                    _isToggling ? null : (val) => _toggleOverlay(val, settings),
+                    _isToggling
+                        ? null
+                        : (value) => _toggleOverlay(
+                          value,
+                          context.read<SettingsProvider>(),
+                        ),
               ),
             ),
+          ),
+          PopupMenuButton<_MenuAction>(
+            tooltip: 'More options',
+            onSelected: (action) {
+              final settings = context.read<SettingsProvider>();
+              switch (action) {
+                case _MenuAction.addTile:
+                  unawaited(_addTile());
+                case _MenuAction.appearance:
+                  unawaited(_openAppearanceSheet(settings));
+                case _MenuAction.reset:
+                  unawaited(_confirmReset(settings));
+              }
+            },
+            itemBuilder:
+                (_) => const [
+                  PopupMenuItem(
+                    value: _MenuAction.addTile,
+                    child: _MenuRow(
+                      icon: Icons.add_to_home_screen_rounded,
+                      label: 'Add Quick Settings tile',
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: _MenuAction.appearance,
+                    child: _MenuRow(
+                      icon: Icons.palette_outlined,
+                      label: 'Appearance',
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: _MenuAction.reset,
+                    child: _MenuRow(
+                      icon: Icons.restore_rounded,
+                      label: 'Reset to defaults',
+                    ),
+                  ),
+                ],
           ),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          // 1. Live Interactive Preview Card
-          _buildLivePreviewCard(settings),
-          const SizedBox(height: 20),
-
-          // 2. Curated Presets
-          Selector<SettingsProvider, int>(
-            selector: (_, provider) => provider.presetRevision,
-            builder:
-                (context, revision, child) =>
-                    _buildPresetsSection(context.read<SettingsProvider>()),
-          ),
+          _buildPreviewSection(),
           const SizedBox(height: 24),
-
-          // 3. Color Grading Controls
-          _buildSectionHeader("Color Grading"),
-          const SizedBox(height: 8),
-          _buildCard(
-            colorScheme,
-            children: [
-              _buildTintColorPicker(settings),
-              const Divider(height: 28),
-              _buildPrecisionSlider(
-                label: "Tint Opacity",
-                value: settings.tintIntensity,
-                min: FilterLimits.minTintIntensity,
-                max: FilterLimits.maxTintIntensity,
-                displayValue: "${(settings.tintIntensity * 100).round()}%",
-                onChanged: (v) => settings.tintIntensity = v,
-              ),
-            ],
-          ),
+          _buildPresetsSection(),
           const SizedBox(height: 24),
-
-          // 4. Film Grain & Texture Engine
-          _buildSectionHeader("Film Grain Engine"),
-          const SizedBox(height: 8),
-          _buildCard(
-            colorScheme,
-            children: [
-              _buildPrecisionSlider(
-                label: "Grain Strength",
-                value: settings.noiseIntensity,
-                min: FilterLimits.minNoiseIntensity,
-                max: FilterLimits.maxNoiseIntensity,
-                displayValue: "${(settings.noiseIntensity * 100).round()}%",
-                onChanged: (v) => settings.noiseIntensity = v,
-              ),
-              const Divider(height: 24),
-              _buildPrecisionSlider(
-                label: "Grain Size",
-                value: settings.grainScale,
-                min: FilterLimits.minGrainScale,
-                max: FilterLimits.maxGrainScale,
-                step: 0.1,
-                displayValue: "${settings.grainScale.toStringAsFixed(1)}x",
-                onChanged: (v) => settings.grainScale = v,
-              ),
-              const Divider(height: 24),
-              _buildBlendModeSelector(settings),
-              const Divider(height: 24),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  "24fps Film Jitter",
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: const Text("Subtle analog celluloid grain motion"),
-                value: settings.animateGrain,
-                onChanged: (v) => settings.animateGrain = v,
-              ),
-            ],
-          ),
+          _buildColorGradingSection(),
+          const SizedBox(height: 24),
+          _buildFilmGrainSection(),
         ],
       ),
     );
   }
 
-  Widget _buildLivePreviewCard(SettingsProvider settings) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: SizedBox(
-        height: 150,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Sample gradient backdrop to inspect grain & tint clarity
-            Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color(0xFF1A237E),
-                    Color(0xFF880E4F),
-                    Color(0xFFFF8F00),
-                  ],
+  Widget _buildPreviewSection() {
+    return Selector<SettingsProvider, _PreviewValues>(
+      selector:
+          (_, provider) => (
+            tintColor: provider.tintColor,
+            tintIntensity: provider.tintIntensity,
+            noiseIntensity: provider.noiseIntensity,
+            grainScale: provider.grainScale,
+            animateGrain: provider.animateGrain,
+            blendMode: provider.grainBlendMode,
+          ),
+      builder:
+          (context, values, _) => RepaintBoundary(
+            child: _LivePreview(
+              values: values,
+              overlayActive: _isOverlayActive,
+            ),
+          ),
+    );
+  }
+
+  Widget _buildColorGradingSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader("Color Grading"),
+        const SizedBox(height: 8),
+        Selector<SettingsProvider, (Color, double)>(
+          selector:
+              (_, provider) => (provider.tintColor, provider.tintIntensity),
+          builder: (context, values, _) {
+            final settings = context.read<SettingsProvider>();
+            return _buildCard(
+              Theme.of(context).colorScheme,
+              children: [
+                _buildTintColorPicker(settings, values.$1),
+                const Divider(height: 28),
+                _buildPrecisionSlider(
+                  label: "Tint Opacity",
+                  value: values.$2,
+                  min: FilterLimits.minTintIntensity,
+                  max: FilterLimits.maxTintIntensity,
+                  displayValue: "${(values.$2 * 100).round()}%",
+                  onChanged: (v) => settings.tintIntensity = v,
                 ),
-              ),
-              child: const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      "LIVE FILTER PREVIEW",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.5,
-                        fontSize: 12,
-                      ),
-                    ),
-                    SizedBox(height: 4),
-                    Text(
-                      "90s Cel Anime • Grain & Color Grade",
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            // Tint Layer
-            Container(
-              color: settings.tintColor.withValues(
-                alpha: settings.tintIntensity,
-              ),
-            ),
-            // Grain Layer
-            ProceduralFilmGrain(
-              intensity: settings.noiseIntensity,
-              scale: settings.grainScale,
-              animate: settings.animateGrain,
-              blendMode: settings.grainBlendMode,
-            ),
-          ],
+              ],
+            );
+          },
         ),
-      ),
+      ],
+    );
+  }
+
+  Widget _buildFilmGrainSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader("Film Grain Engine"),
+        const SizedBox(height: 8),
+        Selector<SettingsProvider, (double, double, bool, GrainBlendMode)>(
+          selector:
+              (_, provider) => (
+                provider.noiseIntensity,
+                provider.grainScale,
+                provider.animateGrain,
+                provider.grainBlendMode,
+              ),
+          builder: (context, values, _) {
+            final settings = context.read<SettingsProvider>();
+            return _buildCard(
+              Theme.of(context).colorScheme,
+              children: [
+                _buildPrecisionSlider(
+                  label: "Grain Strength",
+                  value: values.$1,
+                  min: FilterLimits.minNoiseIntensity,
+                  max: FilterLimits.maxNoiseIntensity,
+                  displayValue: "${(values.$1 * 100).round()}%",
+                  onChanged: (v) => settings.noiseIntensity = v,
+                ),
+                const Divider(height: 24),
+                _buildPrecisionSlider(
+                  label: "Grain Size",
+                  value: values.$2,
+                  min: FilterLimits.minGrainScale,
+                  max: FilterLimits.maxGrainScale,
+                  step: 0.1,
+                  displayValue: "${values.$2.toStringAsFixed(1)}x",
+                  onChanged: (v) => settings.grainScale = v,
+                ),
+                const Divider(height: 24),
+                _buildBlendModeSelector(settings, values.$4),
+                const Divider(height: 24),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    "24fps Film Jitter",
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text("Subtle analog celluloid grain motion"),
+                  value: values.$3,
+                  onChanged: (v) => settings.animateGrain = v,
+                ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -336,11 +442,73 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildPresetsSection(SettingsProvider provider) {
+  Widget _buildPresetsSection() {
+    return Selector<SettingsProvider, (int, String?, int)>(
+      selector:
+          (_, provider) => (
+            provider.presetRevision,
+            provider.activePreset?.id,
+            provider.presetLoadIssueCount,
+          ),
+      builder:
+          (context, values, _) => _buildPresetsContent(
+            context.read<SettingsProvider>(),
+            activeId: values.$2,
+            hasLoadIssues: values.$3 > 0,
+          ),
+    );
+  }
+
+  Widget _buildPresetsContent(
+    SettingsProvider provider, {
+    required String? activeId,
+    required bool hasLoadIssues,
+  }) {
+    final activeName = _presetName(provider, activeId);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionHeader('Presets'),
+        Row(
+          children: [
+            Expanded(child: _buildSectionHeader('Presets')),
+            _buildActivePresetBadge(activeName),
+          ],
+        ),
+        if (hasLoadIssues) ...[
+          const SizedBox(height: 10),
+          Card(
+            elevation: 0,
+            color: Theme.of(
+              context,
+            ).colorScheme.errorContainer.withValues(alpha: 0.55),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text(
+                      'Some saved presets could not be loaded. The remaining '
+                      'presets are safe.',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed:
+                        () => unawaited(provider.clearPresetLoadIssues()),
+                    child: const Text('Dismiss'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         Text('Built-in presets', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 6),
@@ -349,22 +517,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           runSpacing: 4,
           children:
               FilterPreset.builtIns.map((preset) {
-                return ActionChip(
+                return FilterChip(
                   avatar: _presetColorDot(preset.color),
                   label: Text(preset.name),
-                  onPressed: () async => provider.applyPreset(preset),
+                  tooltip: 'Apply the ${preset.name} preset',
+                  selected: preset.id == activeId,
+                  onSelected: (_) => _applyPreset(provider, preset),
                 );
               }).toList(),
         ),
         const SizedBox(height: 12),
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
           children: [
-            Expanded(
-              child: Text(
-                'My presets',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-            ),
+            Text('My presets', style: Theme.of(context).textTheme.titleSmall),
             TextButton.icon(
               onPressed: () => _savePreset(provider),
               icon: const Icon(Icons.add_rounded),
@@ -397,19 +566,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             runSpacing: 4,
             children:
                 provider.customPresets.map((preset) {
+                  final selected = preset.id == activeId;
                   return Card(
                     elevation: 0,
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.secondaryContainer.withValues(alpha: 0.55),
-                    shape: const StadiumBorder(),
+                    color:
+                        selected
+                            ? Theme.of(context).colorScheme.primaryContainer
+                            : Theme.of(context).colorScheme.secondaryContainer
+                                .withValues(alpha: 0.55),
+                    shape: StadiumBorder(
+                      side:
+                          selected
+                              ? BorderSide(
+                                color: Theme.of(context).colorScheme.primary,
+                                width: 1.5,
+                              )
+                              : BorderSide.none,
+                    ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        TextButton.icon(
-                          onPressed: () async => provider.applyPreset(preset),
-                          icon: _presetColorDot(preset.color),
-                          label: Text(preset.name),
+                        Semantics(
+                          selected: selected,
+                          button: true,
+                          label: 'Apply the ${preset.name} preset',
+                          child: TextButton.icon(
+                            onPressed: () => _applyPreset(provider, preset),
+                            icon:
+                                selected
+                                    ? const Icon(Icons.check_rounded, size: 18)
+                                    : _presetColorDot(preset.color),
+                            label: Text(preset.name),
+                          ),
                         ),
                         PopupMenuButton<String>(
                           tooltip: 'Manage ${preset.name}',
@@ -447,6 +635,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildActivePresetBadge(String? activeName) {
+    final theme = Theme.of(context);
+    final isModified = activeName == null;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color:
+            isModified
+                ? theme.colorScheme.surfaceContainerHighest
+                : theme.colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isModified ? Icons.tune_rounded : Icons.check_circle_rounded,
+            size: 14,
+            color:
+                isModified
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.onPrimaryContainer,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            isModified ? 'Modified' : activeName,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color:
+                  isModified
+                      ? theme.colorScheme.onSurfaceVariant
+                      : theme.colorScheme.onPrimaryContainer,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String? _presetName(SettingsProvider provider, String? id) {
+    if (id == null) return null;
+    for (final preset in FilterPreset.builtIns) {
+      if (preset.id == id) return preset.name;
+    }
+    for (final preset in provider.customPresets) {
+      if (preset.id == id) return preset.name;
+    }
+    return null;
+  }
+
   Widget _presetColorDot(Color color) => CircleAvatar(
     backgroundColor: color,
     radius: 9,
@@ -457,6 +696,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     ),
   );
+
+  Future<void> _applyPreset(
+    SettingsProvider provider,
+    FilterPreset preset,
+  ) async {
+    unawaited(HapticFeedback.selectionClick());
+    await provider.applyPreset(preset);
+    if (mounted) _showPresetMessage('Applied “${preset.name}”.');
+  }
 
   Future<void> _savePreset(SettingsProvider provider) async {
     final name = await _showPresetNameDialog(provider, title: 'Save preset');
@@ -473,9 +721,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String action,
   ) async {
     if (action == 'apply') {
-      await provider.applyPreset(preset);
+      await _applyPreset(provider, preset);
     } else if (action == 'update') {
-      if (await _confirmPresetAction(
+      if (await _confirmAction(
         title: 'Update ${preset.name}?',
         message: 'Replace this preset with the current filter settings?',
         confirmLabel: 'Update',
@@ -496,15 +744,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _showPresetMessage('Renamed preset to “${name.trim()}”.');
       }
     } else if (action == 'delete') {
-      if (await _confirmPresetAction(
+      final index = provider.customPresets.indexWhere(
+        (candidate) => candidate.id == preset.id,
+      );
+      if (await _confirmAction(
         title: 'Delete ${preset.name}?',
         message: 'This custom preset will be removed.',
         confirmLabel: 'Delete',
       )) {
         await provider.deletePreset(preset.id);
-        if (mounted) _showPresetMessage('Deleted “${preset.name}”.');
+        if (mounted) {
+          _showPresetMessage(
+            'Deleted “${preset.name}”.',
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed:
+                  () => unawaited(_restorePreset(provider, preset, index)),
+            ),
+          );
+        }
       }
     }
+  }
+
+  Future<void> _restorePreset(
+    SettingsProvider provider,
+    FilterPreset preset,
+    int index,
+  ) async {
+    final restored = await provider.restorePreset(
+      preset,
+      index: index >= 0 ? index : null,
+    );
+    if (!mounted) return;
+    _showPresetMessage(
+      restored
+          ? 'Restored “${preset.name}”.'
+          : 'Could not restore “${preset.name}”.',
+    );
   }
 
   Future<String?> _showPresetNameDialog(
@@ -564,7 +841,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return result;
   }
 
-  Future<bool> _confirmPresetAction({
+  Future<bool> _confirmAction({
     required String title,
     required String message,
     required String confirmLabel,
@@ -589,15 +866,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ) ??
       false;
 
-  void _showPresetMessage(String message) {
+  void _showPresetMessage(String message, {SnackBarAction? action}) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 3),
+          action: action,
+        ),
       );
   }
 
-  Widget _buildTintColorPicker(SettingsProvider settings) {
+  Widget _buildTintColorPicker(SettingsProvider settings, Color tintColor) {
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: const Text(
@@ -605,19 +886,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         style: TextStyle(fontWeight: FontWeight.w600),
       ),
       subtitle: const Text("Tap to choose or mix a tint color"),
-      trailing: Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(
-          color: settings.tintColor,
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white24, width: 2),
+      trailing: Semantics(
+        label: 'Current tint color',
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: tintColor,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white24, width: 2),
+          ),
         ),
       ),
       onTap: () async {
         Color? picked = await showDialog<Color>(
           context: context,
-          builder: (_) => _ColorPickerDialog(initialColor: settings.tintColor),
+          builder: (_) => _ColorPickerDialog(initialColor: tintColor),
         );
         if (picked != null) settings.tintColor = picked;
       },
@@ -661,6 +945,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         Row(
           children: [
             IconButton(
+              tooltip: 'Decrease $label',
               icon: const Icon(Icons.remove_circle_outline, size: 20),
               onPressed:
                   clamped > min
@@ -672,10 +957,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 value: clamped,
                 min: min,
                 max: max,
+                label: displayValue,
+                semanticFormatterCallback: (_) => '$label $displayValue',
                 onChanged: onChanged,
               ),
             ),
             IconButton(
+              tooltip: 'Increase $label',
               icon: const Icon(Icons.add_circle_outline, size: 20),
               onPressed:
                   clamped < max
@@ -688,7 +976,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildBlendModeSelector(SettingsProvider settings) {
+  Widget _buildBlendModeSelector(
+    SettingsProvider settings,
+    GrainBlendMode blendMode,
+  ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -704,25 +995,166 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             segments: const [
               ButtonSegment(
                 value: GrainBlendMode.softLight,
+                tooltip: 'Soft light blend',
                 label: Text("Soft", style: TextStyle(fontSize: 12)),
               ),
               ButtonSegment(
                 value: GrainBlendMode.overlay,
+                tooltip: 'Overlay contrast blend',
                 label: Text("Contrast", style: TextStyle(fontSize: 12)),
               ),
               ButtonSegment(
                 value: GrainBlendMode.multiply,
+                tooltip: 'Multiply dark blend',
                 label: Text("Dark", style: TextStyle(fontSize: 12)),
               ),
               ButtonSegment(
                 value: GrainBlendMode.screen,
+                tooltip: 'Screen light blend',
                 label: Text("Light", style: TextStyle(fontSize: 12)),
               ),
             ],
-            selected: {settings.grainBlendMode},
+            selected: {blendMode},
             onSelectionChanged: (set) => settings.grainBlendMode = set.first,
           ),
         ),
+      ],
+    );
+  }
+}
+
+class _LivePreview extends StatelessWidget {
+  final _PreviewValues values;
+  final bool overlayActive;
+
+  const _LivePreview({required this.values, required this.overlayActive});
+
+  @override
+  Widget build(BuildContext context) {
+    // The preview grows with the user's text scale so the labels inside the
+    // artwork never clip at 200% accessibility sizes.
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final previewHeight = 160.0 + ((textScale - 1) * 140).clamp(0.0, 240.0);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: SizedBox(
+        height: previewHeight,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Sample gradient backdrop to inspect grain & tint clarity
+            Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFF1A237E),
+                    Color(0xFF880E4F),
+                    Color(0xFFFF8F00),
+                  ],
+                ),
+              ),
+              child: const Center(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        "LIVE FILTER PREVIEW",
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1.5,
+                          fontSize: 12,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        "90s Cel Anime • Grain & Color Grade",
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            // Tint Layer
+            Container(
+              color: values.tintColor.withValues(alpha: values.tintIntensity),
+            ),
+            // Grain Layer
+            ProceduralFilmGrain(
+              intensity: values.noiseIntensity,
+              scale: values.grainScale,
+              animate: values.animateGrain,
+              blendMode: values.blendMode,
+            ),
+            Positioned(
+              top: 10,
+              right: 10,
+              child: _StatusPill(active: overlayActive),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final bool active;
+
+  const _StatusPill({required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            active ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+            size: 13,
+            color: Colors.white,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            active ? 'OVERLAY ON' : 'PREVIEW',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.6,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MenuRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _MenuRow({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Icon(icon, size: 20),
+        const SizedBox(width: 12),
+        Expanded(child: Text(label)),
       ],
     );
   }
@@ -874,7 +1306,15 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
     return Row(
       children: [
         SizedBox(width: 84, child: Text(label)),
-        Expanded(child: Slider(value: value, max: max, onChanged: onChanged)),
+        Expanded(
+          child: Slider(
+            value: value,
+            max: max,
+            label: displayValue,
+            semanticFormatterCallback: (_) => '$label $displayValue',
+            onChanged: onChanged,
+          ),
+        ),
         SizedBox(
           width: 44,
           child: Text(displayValue, textAlign: TextAlign.end),

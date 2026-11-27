@@ -32,7 +32,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: PermissionScreen()));
     await tester.pumpAndSettle();
 
-    expect(find.text('Grant'), findsNWidgets(2));
+    expect(find.text('Grant'), findsNWidgets(3));
     expect(find.byIcon(Icons.check_circle), findsNothing);
 
     // Simulate the user granting permissions in system settings and returning.
@@ -42,6 +42,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Grant'), findsNothing);
-    expect(find.byIcon(Icons.check_circle), findsNWidgets(2));
+    expect(find.byIcon(Icons.check_circle), findsNWidgets(3));
   });
 }

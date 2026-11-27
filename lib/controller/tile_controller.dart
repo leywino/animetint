@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 /// Thin wrapper around the native Quick Settings tile integration.
@@ -8,16 +10,22 @@ import 'package:flutter/services.dart';
 class TileController {
   TileController._();
 
-  static const MethodChannel _channel =
-      MethodChannel('com.leywin.animetint/tile');
+  static const MethodChannel _channel = MethodChannel(
+    'com.leywin.animetint/tile',
+  );
+
+  /// Native calls are best-effort; never let a stuck channel block the UI.
+  static const Duration _timeout = Duration(seconds: 2);
 
   /// Returns the real overlay state as reported by the native overlay service.
   static Future<bool> isOverlayActive() async {
     try {
-      return await _channel.invokeMethod<bool>('isOverlayActive') ?? false;
-    } on PlatformException {
-      return false;
-    } on MissingPluginException {
+      return await _channel
+              .invokeMethod<bool>('isOverlayActive')
+              .timeout(_timeout) ??
+          false;
+    } on Object {
+      // Platform, missing-plugin or timeout failures all mean "not running".
       return false;
     }
   }
@@ -25,11 +33,9 @@ class TileController {
   /// Asks Android to re-listen to the tile so it re-reads the overlay state.
   static Future<void> requestTileRefresh() async {
     try {
-      await _channel.invokeMethod<void>('requestTileRefresh');
-    } on PlatformException {
+      await _channel.invokeMethod<void>('requestTileRefresh').timeout(_timeout);
+    } on Object {
       // Ignore: tile refresh is best-effort.
-    } on MissingPluginException {
-      // Ignore.
     }
   }
 
@@ -37,10 +43,11 @@ class TileController {
   /// Returns true when the request was dispatched.
   static Future<bool> requestAddTile() async {
     try {
-      return await _channel.invokeMethod<bool>('requestAddTile') ?? false;
-    } on PlatformException {
-      return false;
-    } on MissingPluginException {
+      return await _channel
+              .invokeMethod<bool>('requestAddTile')
+              .timeout(_timeout) ??
+          false;
+    } on Object {
       return false;
     }
   }

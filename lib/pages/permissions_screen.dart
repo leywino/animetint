@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:animetint/pages/home_screen.dart';
@@ -16,12 +17,13 @@ class _PermissionScreenState extends State<PermissionScreen>
     with WidgetsBindingObserver {
   bool _overlayGranted = false;
   bool _batteryGranted = false;
+  bool _notificationsGranted = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _checkPermissions();
+    unawaited(_checkPermissions());
   }
 
   @override
@@ -34,7 +36,7 @@ class _PermissionScreenState extends State<PermissionScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // The user may have granted a permission in system settings and returned.
     if (state == AppLifecycleState.resumed) {
-      _checkPermissions();
+      unawaited(_checkPermissions());
     }
   }
 
@@ -42,10 +44,12 @@ class _PermissionScreenState extends State<PermissionScreen>
     final overlayGranted = await Permission.systemAlertWindow.isGranted;
     final batteryGranted =
         await Permission.ignoreBatteryOptimizations.isGranted;
+    final notificationsGranted = await Permission.notification.isGranted;
     if (!mounted) return;
     setState(() {
       _overlayGranted = overlayGranted;
       _batteryGranted = batteryGranted;
+      _notificationsGranted = notificationsGranted;
     });
   }
 
@@ -64,6 +68,15 @@ class _PermissionScreenState extends State<PermissionScreen>
     setState(() => _batteryGranted = status.isGranted);
     if (status.isPermanentlyDenied) {
       _openAppSettingsDialog("Battery Optimization");
+    }
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    final status = await Permission.notification.request();
+    if (!mounted) return;
+    setState(() => _notificationsGranted = status.isGranted);
+    if (status.isPermanentlyDenied) {
+      _openAppSettingsDialog("Notifications");
     }
   }
 
@@ -167,6 +180,14 @@ class _PermissionScreenState extends State<PermissionScreen>
                               "Recommended to keep the overlay active seamlessly.",
                           isGranted: _batteryGranted,
                           onPressed: _requestBatteryPermission,
+                        ),
+                        const SizedBox(height: 16),
+                        _buildPermissionTile(
+                          title: "Allow notifications",
+                          subtitle:
+                              "Shows the required status notification while the filter is running.",
+                          isGranted: _notificationsGranted,
+                          onPressed: _requestNotificationPermission,
                         ),
                       ],
                     ),
