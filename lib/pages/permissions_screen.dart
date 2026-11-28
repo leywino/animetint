@@ -19,6 +19,10 @@ class _PermissionScreenState extends State<PermissionScreen>
   bool _batteryGranted = false;
   bool _notificationsGranted = false;
 
+  /// Ignores stale permission reads when several are in flight.
+  int _checkToken = 0;
+  bool _requestInFlight = false;
+
   @override
   void initState() {
     super.initState();
@@ -41,11 +45,12 @@ class _PermissionScreenState extends State<PermissionScreen>
   }
 
   Future<void> _checkPermissions() async {
+    final token = ++_checkToken;
     final overlayGranted = await Permission.systemAlertWindow.isGranted;
     final batteryGranted =
         await Permission.ignoreBatteryOptimizations.isGranted;
     final notificationsGranted = await Permission.notification.isGranted;
-    if (!mounted) return;
+    if (!mounted || token != _checkToken) return;
     setState(() {
       _overlayGranted = overlayGranted;
       _batteryGranted = batteryGranted;
@@ -53,34 +58,47 @@ class _PermissionScreenState extends State<PermissionScreen>
     });
   }
 
-  Future<void> _requestOverlayPermission() async {
-    final status = await Permission.systemAlertWindow.request();
-    if (!mounted) return;
-    setState(() => _overlayGranted = status.isGranted);
-    if (status.isPermanentlyDenied) {
-      _openAppSettingsDialog("Overlay Permission");
-    }
-  }
+  Future<void> _requestOverlayPermission() => _request(
+    Permission.systemAlertWindow,
+    label: "Overlay Permission",
+    apply: (granted) => _overlayGranted = granted,
+  );
 
-  Future<void> _requestBatteryPermission() async {
-    final status = await Permission.ignoreBatteryOptimizations.request();
-    if (!mounted) return;
-    setState(() => _batteryGranted = status.isGranted);
-    if (status.isPermanentlyDenied) {
-      _openAppSettingsDialog("Battery Optimization");
-    }
-  }
+  Future<void> _requestBatteryPermission() => _request(
+    Permission.ignoreBatteryOptimizations,
+    label: "Battery Optimization",
+    apply: (granted) => _batteryGranted = granted,
+  );
 
-  Future<void> _requestNotificationPermission() async {
-    final status = await Permission.notification.request();
-    if (!mounted) return;
-    setState(() => _notificationsGranted = status.isGranted);
-    if (status.isPermanentlyDenied) {
-      _openAppSettingsDialog("Notifications");
+  Future<void> _requestNotificationPermission() => _request(
+    Permission.notification,
+    label: "Notifications",
+    apply: (granted) => _notificationsGranted = granted,
+  );
+
+  /// Serializes permission requests: a second tap while the system dialog is
+  /// open must not queue another request or open a duplicate dialog.
+  Future<void> _request(
+    Permission permission, {
+    required String label,
+    required void Function(bool granted) apply,
+  }) async {
+    if (_requestInFlight) return;
+    _requestInFlight = true;
+    try {
+      final status = await permission.request();
+      if (!mounted) return;
+      setState(() => apply(status.isGranted));
+      if (status.isPermanentlyDenied) {
+        _openAppSettingsDialog(label);
+      }
+    } finally {
+      _requestInFlight = false;
     }
   }
 
   void _openAppSettingsDialog(String permissionName) {
+    if (!mounted) return;
     showDialog(
       context: context,
       builder:

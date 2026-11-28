@@ -9,8 +9,8 @@ enum GrainBlendMode { softLight, overlay, multiply, screen }
 extension GrainBlendModePaint on GrainBlendMode {
   /// The compositing mode the grain layer is drawn with.
   ///
-  /// Single source of truth for both the CPU tile painter and the runtime
-  /// shader, so switching backends never changes how the grain composites.
+  /// Single source of truth for the preview and the overlay, so both composite
+  /// the grain identically.
   BlendMode toBlendMode() {
     switch (this) {
       case GrainBlendMode.softLight:

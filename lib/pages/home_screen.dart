@@ -867,56 +867,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required String title,
     String initialName = '',
     String? excludingId,
-  }) async {
-    final controller = TextEditingController(text: initialName);
-    String? error;
-    final result = await showDialog<String>(
+  }) {
+    return showDialog<String>(
       context: context,
       builder:
-          (dialogContext) => StatefulBuilder(
-            builder: (context, setDialogState) {
-              void submit() {
-                final value = controller.text.trim();
-                if (value.isEmpty) {
-                  setDialogState(() => error = 'Enter a name.');
-                } else if (!provider.isPresetNameAvailable(
+          (dialogContext) => _PresetNameDialog(
+            title: title,
+            initialName: initialName,
+            validate:
+                (value) => provider.isPresetNameAvailable(
                   value,
                   excludingId: excludingId,
-                )) {
-                  setDialogState(
-                    () => error = 'A preset with this name already exists.',
-                  );
-                } else {
-                  Navigator.pop(dialogContext, value);
-                }
-              }
-
-              return AlertDialog(
-                title: Text(title),
-                content: TextField(
-                  controller: controller,
-                  autofocus: true,
-                  maxLength: FilterLimits.maxPresetNameLength,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: InputDecoration(
-                    labelText: 'Preset name',
-                    errorText: error,
-                  ),
-                  onSubmitted: (_) => submit(),
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext),
-                    child: const Text('Cancel'),
-                  ),
-                  FilledButton(onPressed: submit, child: const Text('Save')),
-                ],
-              );
-            },
           ),
     );
-    controller.dispose();
-    return result;
   }
 
   Future<bool> _confirmAction({
@@ -1234,6 +1198,74 @@ class _MenuRow extends StatelessWidget {
         Icon(icon, size: 20),
         const SizedBox(width: 12),
         Expanded(child: Text(label)),
+      ],
+    );
+  }
+}
+
+/// Owns its [TextEditingController], so the field is never used after the
+/// controller was disposed while the dialog route was animating out.
+class _PresetNameDialog extends StatefulWidget {
+  final String title;
+  final String initialName;
+  final bool Function(String) validate;
+
+  const _PresetNameDialog({
+    required this.title,
+    required this.initialName,
+    required this.validate,
+  });
+
+  @override
+  State<_PresetNameDialog> createState() => _PresetNameDialogState();
+}
+
+class _PresetNameDialogState extends State<_PresetNameDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialName,
+  );
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final value = _controller.text.trim();
+    if (value.isEmpty) {
+      setState(() => _error = 'Enter a name.');
+      return;
+    }
+    if (!widget.validate(value)) {
+      setState(() => _error = 'A preset with this name already exists.');
+      return;
+    }
+    Navigator.pop(context, value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        maxLength: FilterLimits.maxPresetNameLength,
+        textCapitalization: TextCapitalization.words,
+        decoration: InputDecoration(
+          labelText: 'Preset name',
+          errorText: _error,
+        ),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Save')),
       ],
     );
   }
