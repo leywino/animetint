@@ -212,8 +212,9 @@ class MainActivity : FlutterActivity() {
      */
     private fun requestAddTile(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        val manager = getSystemService(Context.STATUS_BAR_SERVICE) as? StatusBarManager
-            ?: return false
+        // Context.STATUS_BAR_SERVICE is a hidden constant; the typed lookup is
+        // the supported API from Android 13 onwards.
+        val manager = getSystemService(StatusBarManager::class.java) ?: return false
         val component = ComponentName(this, AnimeTintTileService::class.java)
         val icon = Icon.createWithResource(this, R.drawable.ic_animetint_qs)
         val label = getString(R.string.tile_label)

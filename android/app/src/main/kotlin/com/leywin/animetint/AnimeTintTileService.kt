@@ -1,5 +1,6 @@
 package com.leywin.animetint
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -88,6 +89,7 @@ class AnimeTintTileService : TileService() {
         }, CONFIRM_INTERVAL_MS)
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun collapsePanel() {
         try {
             val intent = Intent(this, TileCollapseActivity::class.java)
