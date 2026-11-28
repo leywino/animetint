@@ -112,6 +112,14 @@ class ExclusionSettingsActivity : AppCompatActivity() {
             emptyList()
         }
 
+        // Entries for apps uninstalled since they were excluded are dropped.
+        val installed = allApps.mapTo(HashSet()) { it.packageName }
+        val previousSize = excludedPackages.size
+        excludedPackages.retainAll(installed)
+        if (excludedPackages.size != previousSize) {
+            ExcludedAppsService.saveExcludedPackages(this, excludedPackages)
+        }
+
         adapter?.setItems(allApps)
         applyFilter(findViewById<EditText>(R.id.app_search).text?.toString().orEmpty())
     }

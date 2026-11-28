@@ -1,8 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:developer';
 
 import 'package:flutter/services.dart';
 
 /// Thin wrapper around the native app exclusion integration.
+///
+/// The accessibility service owns the canonical list (`animetint_exclusion_prefs`);
+/// these helpers only read and replace it through the tile channel.
 class ExclusionController {
   ExclusionController._();
 
@@ -12,28 +17,30 @@ class ExclusionController {
 
   static const Duration _timeout = Duration(seconds: 2);
 
-  /// Returns the set of excluded package names from native SharedPreferences.
+  /// Returns the set of excluded package names from the native store.
   static Future<Set<String>> getExcludedApps() async {
     try {
       final result = await _channel
           .invokeMethod<String>('getExcludedApps')
           .timeout(_timeout);
-      if (result == null) return <String>{};
-      // Parse JSON array string
-      final list = _parseJsonArray(result);
-      return list.toSet();
-    } on Object {
+      if (result == null || result.isEmpty) return <String>{};
+      final decoded = jsonDecode(result);
+      if (decoded is! List) return <String>{};
+      return decoded.whereType<String>().where((p) => p.isNotEmpty).toSet();
+    } on Object catch (error) {
+      log('Unable to read excluded apps: $error');
       return <String>{};
     }
   }
 
-  /// Returns the current foreground package name from native SharedPreferences.
+  /// Returns the current foreground package name, or null when unknown.
   static Future<String?> getCurrentForegroundPackage() async {
     try {
       return await _channel
           .invokeMethod<String>('getCurrentForegroundPackage')
           .timeout(_timeout);
-    } on Object {
+    } on Object catch (error) {
+      log('Unable to read the foreground package: $error');
       return null;
     }
   }
@@ -45,7 +52,8 @@ class ExclusionController {
               .invokeMethod<bool>('checkExclusionServiceEnabled')
               .timeout(_timeout) ??
           false;
-    } on Object {
+    } on Object catch (error) {
+      log('Unable to read the exclusion service state: $error');
       return false;
     }
   }
@@ -56,39 +64,24 @@ class ExclusionController {
       await _channel
           .invokeMethod<void>('openExclusionSettings')
           .timeout(_timeout);
-    } on Object {
-      // Ignore: best effort
+    } on Object catch (error) {
+      log('Unable to open the exclusion settings: $error');
     }
   }
 
-  /// Sets the excluded packages list (called from Flutter settings).
+  /// Replaces the excluded packages list.
   static Future<bool> setExcludedApps(Set<String> packages) async {
     try {
-      final json = _encodeJsonArray(packages.toList());
+      final unique = packages.where((p) => p.isNotEmpty).toSet();
       return await _channel
-              .invokeMethod<bool>('setExcludedApps', {'packages': json})
+              .invokeMethod<bool>('setExcludedApps', {
+                'packages': jsonEncode(unique.toList()),
+              })
               .timeout(_timeout) ??
           false;
-    } on Object {
+    } on Object catch (error) {
+      log('Unable to save excluded apps: $error');
       return false;
     }
-  }
-
-  static List<String> _parseJsonArray(String json) {
-    // Simple JSON array parsing without dart:convert dependency for the isolate
-    if (json.startsWith('[') && json.endsWith(']')) {
-      final content = json.substring(1, json.length - 1).trim();
-      if (content.isEmpty) return <String>[];
-      return content
-          .split(',')
-          .map((s) => s.trim().replaceAll('"', ''))
-          .where((s) => s.isNotEmpty)
-          .toList();
-    }
-    return <String>[];
-  }
-
-  static String _encodeJsonArray(List<String> items) {
-    return '[${items.map((s) => '"$s"').join(',')}]';
   }
 }

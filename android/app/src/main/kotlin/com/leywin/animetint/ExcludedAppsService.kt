@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import flutter.overlay.window.flutter_overlay_window.OverlayService
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -62,6 +63,9 @@ class ExcludedAppsService : AccessibilityService() {
             for (pkg in packages) {
                 excludedPackagesCache[pkg] = true
             }
+            // Apply the new list to the live window immediately when the
+            // current app's status changed because of this edit.
+            OverlayService.refreshVisibility()
         }
 
         /** Checks if a package is excluded. */
@@ -116,6 +120,10 @@ class ExcludedAppsService : AccessibilityService() {
                 // Save to SharedPreferences for overlay to read
                 val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 prefs.edit().putString(KEY_CURRENT_PACKAGE, packageName).apply()
+                // Hide or show the overlay now instead of waiting for the
+                // Flutter isolate to poll. Runs on the accessibility service's
+                // main thread, like every other WindowManager call.
+                OverlayService.refreshVisibility()
             }
         }
     }
