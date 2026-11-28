@@ -106,6 +106,42 @@ void main() {
     await tearDownTree(tester);
   });
 
+  testWidgets('native overlay state events drive the switch', (tester) async {
+    const eventsChannel = EventChannel('com.leywin.animetint/events');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    MockStreamHandlerEventSink? events;
+    messenger.setMockStreamHandler(
+      eventsChannel,
+      MockStreamHandler.inline(
+        onListen: (arguments, sink) {
+          events = sink;
+        },
+      ),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(eventsChannel, null));
+
+    await tester.pumpWidget(buildApp());
+    await tester.pumpAndSettle();
+
+    final overlaySwitch = find.descendant(
+      of: find.byType(AppBar),
+      matching: find.byType(Switch),
+    );
+    expect(tester.widget<Switch>(overlaySwitch).value, isFalse);
+
+    events!.success({'type': 'overlayState', 'active': true});
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(overlaySwitch).value, isTrue);
+    expect(gateway.shows, 0);
+
+    events!.success({'type': 'overlayState', 'active': false});
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(overlaySwitch).value, isFalse);
+
+    await tearDownTree(tester);
+  });
+
   testWidgets('applying a preset highlights it as active', (tester) async {
     await tester.pumpWidget(buildApp());
     await tester.pumpAndSettle();
