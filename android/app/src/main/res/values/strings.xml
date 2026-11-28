@@ -2,4 +2,11 @@
 <resources>
     <string name="tile_label">AnimeTint</string>
     <string name="tile_description">Toggle the AnimeTint screen filter</string>
+    <string name="exclusion_service_label">AnimeTint App Exclusions</string>
+    <string name="exclusion_service_description">Monitors the foreground app to enable per-app overlay control</string>
+    <string name="exclusion_settings_title">App Exclusions</string>
+    <string name="exclusion_open_accessibility">Open Accessibility Settings</string>
+    <string name="exclusion_search_hint">Search apps</string>
+    <string name="exclusion_service_enabled">Accessibility service enabled</string>
+    <string name="exclusion_service_disabled">Accessibility service disabled — tap below to enable</string>
 </resources>

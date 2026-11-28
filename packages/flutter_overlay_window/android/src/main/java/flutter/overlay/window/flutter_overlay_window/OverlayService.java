@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -41,6 +42,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Timer;
 import java.util.TimerTask;
+import android.content.SharedPreferences;
 
 import io.flutter.embedding.android.FlutterTextureView;
 import io.flutter.embedding.android.FlutterView;
@@ -169,6 +171,11 @@ public class OverlayService extends Service implements View.OnTouchListener {
                     int height = call.argument("height");
                     boolean enableDrag = call.argument("enableDrag");
                     resizeOverlay(width, height, enableDrag, result);
+                    break;
+                case "shouldShowOverlay":
+                    // Check app exclusion via SharedPreferences (written by ExcludedAppsService)
+                    boolean excluded = isCurrentAppExcluded();
+                    result.success(!excluded);
                     break;
             }
         });
@@ -1252,6 +1259,41 @@ public class OverlayService extends Service implements View.OnTouchListener {
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
         @Override public int getIntrinsicWidth() { return size; }
         @Override public int getIntrinsicHeight() { return size; }
+    }
+
+    private static final String EXCLUSION_PREFS_NAME = "animetint_exclusion_prefs";
+    private static final String KEY_EXCLUDED_PACKAGES = "excluded_packages";
+    private static final String KEY_CURRENT_PACKAGE = "current_foreground_package";
+
+    /**
+     * Checks if the current foreground app is in the exclusion list.
+     */
+    private boolean isCurrentAppExcluded() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(EXCLUSION_PREFS_NAME, Context.MODE_PRIVATE);
+            String currentPackage = prefs.getString(KEY_CURRENT_PACKAGE, null);
+            if (currentPackage == null) return false;
+
+            String excludedJson = prefs.getString(KEY_EXCLUDED_PACKAGES, "[]");
+            if (excludedJson == null || excludedJson.isEmpty()) return false;
+
+            // Simple JSON array parsing: ["pkg1","pkg2"]
+            if (excludedJson.startsWith("[") && excludedJson.endsWith("]")) {
+                String content = excludedJson.substring(1, excludedJson.length() - 1).trim();
+                if (content.isEmpty()) return false;
+
+                for (String item : content.split(",")) {
+                    String pkg = item.trim().replaceAll("\"", "");
+                    if (pkg.equals(currentPackage)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        } catch (Exception e) {
+            Log.w("OverlayService", "Failed to check exclusion", e);
+            return false;
+        }
     }
 
 }

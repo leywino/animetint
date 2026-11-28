@@ -12,6 +12,7 @@ class FilterPreset {
     required this.grainScale,
     required this.animateGrain,
     required this.grainBlendMode,
+    this.vignetteIntensity = 0.0,
     this.isBuiltIn = false,
   });
 
@@ -23,6 +24,7 @@ class FilterPreset {
   final double grainScale;
   final bool animateGrain;
   final int grainBlendMode;
+  final double vignetteIntensity;
 
   /// Built-in presets are compiled in and never persisted, so this flag is
   /// intentionally absent from [toJson].
@@ -39,6 +41,7 @@ class FilterPreset {
     'grainScale': grainScale,
     'animateGrain': animateGrain,
     'grainBlendMode': grainBlendMode,
+    'vignetteIntensity': vignetteIntensity,
   };
 
   factory FilterPreset.fromJson(Map<String, dynamic> json) {
@@ -50,6 +53,7 @@ class FilterPreset {
     final scale = json['grainScale'];
     final animate = json['animateGrain'];
     final blend = json['grainBlendMode'];
+    final vignette = json['vignetteIntensity'] ?? 0.0;
 
     if (id is! String ||
         id.trim().isEmpty ||
@@ -63,7 +67,9 @@ class FilterPreset {
         scale is! num ||
         !scale.toDouble().isFinite ||
         animate is! bool ||
-        blend is! int) {
+        blend is! int ||
+        vignette is! num ||
+        !vignette.toDouble().isFinite) {
       throw const FormatException('Invalid filter preset');
     }
 
@@ -96,6 +102,14 @@ class FilterPreset {
               .toDouble(),
       animateGrain: animate,
       grainBlendMode: blend.clamp(0, FilterLimits.blendModeCount - 1).toInt(),
+      vignetteIntensity:
+          vignette
+              .toDouble()
+              .clamp(
+                FilterLimits.minVignetteIntensity,
+                FilterLimits.maxVignetteIntensity,
+              )
+              .toDouble(),
     );
   }
 
@@ -108,6 +122,7 @@ class FilterPreset {
     double? grainScale,
     bool? animateGrain,
     int? grainBlendMode,
+    double? vignetteIntensity,
     bool? isBuiltIn,
   }) => FilterPreset(
     id: id ?? this.id,
@@ -118,6 +133,7 @@ class FilterPreset {
     grainScale: grainScale ?? this.grainScale,
     animateGrain: animateGrain ?? this.animateGrain,
     grainBlendMode: grainBlendMode ?? this.grainBlendMode,
+    vignetteIntensity: vignetteIntensity ?? this.vignetteIntensity,
     isBuiltIn: isBuiltIn ?? this.isBuiltIn,
   );
 
@@ -131,6 +147,7 @@ class FilterPreset {
       grainScale: 1.2,
       animateGrain: false,
       grainBlendMode: 0,
+      vignetteIntensity: 0.20,
       isBuiltIn: true,
     ),
     FilterPreset(
@@ -142,6 +159,7 @@ class FilterPreset {
       grainScale: 0.8,
       animateGrain: false,
       grainBlendMode: 0,
+      vignetteIntensity: 0.10,
       isBuiltIn: true,
     ),
     FilterPreset(
@@ -153,6 +171,7 @@ class FilterPreset {
       grainScale: 1.8,
       animateGrain: false,
       grainBlendMode: 0,
+      vignetteIntensity: 0.35,
       isBuiltIn: true,
     ),
     FilterPreset(
@@ -164,6 +183,7 @@ class FilterPreset {
       grainScale: 1.0,
       animateGrain: false,
       grainBlendMode: 0,
+      vignetteIntensity: 0.40,
       isBuiltIn: true,
     ),
     FilterPreset(
@@ -175,6 +195,7 @@ class FilterPreset {
       grainScale: 1.1,
       animateGrain: false,
       grainBlendMode: 0,
+      vignetteIntensity: 0.25,
       isBuiltIn: true,
     ),
   ];

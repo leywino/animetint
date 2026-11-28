@@ -231,6 +231,13 @@ class FlutterOverlayWindow {
     return res ?? false;
   }
 
+  /// Check if the overlay should be shown (app exclusion check)
+  /// Returns true if the overlay should be visible (app is not excluded)
+  static Future<bool> shouldShowOverlay() async {
+    final bool? res = await _overlayChannel.invokeMethod<bool?>('shouldShowOverlay');
+    return res ?? true;
+  }
+
   /// Show or hide the overlay window without stopping the overlay service.
   static Future<bool?> setOverlayVisible({required bool visible}) async {
     final bool? res = await _channel.invokeMethod<bool?>(

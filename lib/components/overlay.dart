@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer';
-import 'package:animetint/components/film_grain_painter.dart';
+
+import 'package:animetint/components/grain_vignette_stack.dart';
 import 'package:animetint/controller/settings_provider.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 class OverlayScreen extends StatefulWidget {
@@ -17,6 +18,8 @@ class OverlayScreen extends StatefulWidget {
 
 class _OverlayScreenState extends State<OverlayScreen> {
   StreamSubscription<dynamic>? _subscription;
+  Timer? _exclusionCheckTimer;
+  bool _isExcluded = false;
 
   @override
   void initState() {
@@ -25,8 +28,6 @@ class _OverlayScreenState extends State<OverlayScreen> {
     SystemChrome.setSystemUIOverlayStyle(
       const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
-        systemNavigationBarColor: Colors.transparent,
-        systemNavigationBarDividerColor: Colors.transparent,
         systemNavigationBarContrastEnforced: false,
         statusBarIconBrightness: Brightness.light,
         systemNavigationBarIconBrightness: Brightness.light,
@@ -50,10 +51,40 @@ class _OverlayScreenState extends State<OverlayScreen> {
         }
       }
     });
+
+    // Start periodic exclusion check (every 500ms for responsiveness)
+    _startExclusionCheck();
+    // Initial check
+    unawaited(_checkExclusionStatus());
+  }
+
+  void _startExclusionCheck() {
+    _exclusionCheckTimer?.cancel();
+    _exclusionCheckTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => unawaited(_checkExclusionStatus()),
+    );
+  }
+
+  Future<void> _checkExclusionStatus() async {
+    try {
+      // Ask native OverlayService if we're allowed to show the overlay
+      // (it checks ExcludedAppsService's SharedPreferences)
+      final isAllowed = await FlutterOverlayWindow.shouldShowOverlay();
+
+      if (mounted && _isExcluded != !isAllowed) {
+        setState(() {
+          _isExcluded = !isAllowed;
+        });
+      }
+    } on Object {
+      // If error, assume not excluded
+    }
   }
 
   @override
   void dispose() {
+    _exclusionCheckTimer?.cancel();
     final subscription = _subscription;
     if (subscription != null) unawaited(subscription.cancel());
     super.dispose();
@@ -62,6 +93,16 @@ class _OverlayScreenState extends State<OverlayScreen> {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
+
+    // If current app is excluded, render nothing (transparent overlay)
+    if (_isExcluded) {
+      return const Material(
+        color: Colors.transparent,
+        child: IgnorePointer(
+          child: SizedBox.expand(),
+        ),
+      );
+    }
 
     return Material(
       color: Colors.transparent,
@@ -76,11 +117,12 @@ class _OverlayScreenState extends State<OverlayScreen> {
               ),
             ),
 
-            // Procedural Film Grain Layer
-            ProceduralFilmGrain(
-              intensity: settings.noiseIntensity,
-              scale: settings.grainScale,
-              animate: settings.animateGrain,
+            // Grain + Vignette (shader on supported devices, CPU fallback otherwise)
+            GrainVignetteStack(
+              noiseIntensity: settings.noiseIntensity,
+              grainScale: settings.grainScale,
+              animateGrain: settings.animateGrain,
+              vignetteIntensity: settings.vignetteIntensity,
               blendMode: settings.grainBlendMode,
             ),
           ],

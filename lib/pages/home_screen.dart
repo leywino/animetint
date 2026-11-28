@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:animetint/components/film_grain_painter.dart';
+import 'package:animetint/components/grain_vignette_stack.dart';
+import 'package:animetint/controller/exclusion_controller.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/controller/tile_controller.dart';
 import 'package:animetint/models/filter_limits.dart';
@@ -20,9 +21,10 @@ typedef _PreviewValues =
       double grainScale,
       bool animateGrain,
       GrainBlendMode blendMode,
+      double vignetteIntensity,
     });
 
-enum _MenuAction { addTile, appearance, reset }
+enum _MenuAction { addTile, appearance, exclusions, reset }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -261,6 +263,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   unawaited(_addTile());
                 case _MenuAction.appearance:
                   unawaited(_openAppearanceSheet(settings));
+                case _MenuAction.exclusions:
+                  unawaited(ExclusionController.openExclusionSettings());
                 case _MenuAction.reset:
                   unawaited(_confirmReset(settings));
               }
@@ -279,6 +283,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     child: _MenuRow(
                       icon: Icons.palette_outlined,
                       label: 'Appearance',
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: _MenuAction.exclusions,
+                    child: _MenuRow(
+                      icon: Icons.block_rounded,
+                      label: 'App exclusions',
                     ),
                   ),
                   PopupMenuItem(
@@ -301,6 +312,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const SizedBox(height: 24),
           _buildColorGradingSection(),
           const SizedBox(height: 24),
+          _buildVignetteSection(),
+          const SizedBox(height: 24),
           _buildFilmGrainSection(),
         ],
       ),
@@ -317,6 +330,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             grainScale: provider.grainScale,
             animateGrain: provider.animateGrain,
             blendMode: provider.grainBlendMode,
+            vignetteIntensity: provider.vignetteIntensity,
           ),
       builder:
           (context, values, _) => RepaintBoundary(
@@ -351,6 +365,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   max: FilterLimits.maxTintIntensity,
                   displayValue: "${(values.$2 * 100).round()}%",
                   onChanged: (v) => settings.tintIntensity = v,
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildVignetteSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader("Lens Vignette"),
+        const SizedBox(height: 8),
+        Selector<SettingsProvider, double>(
+          selector: (_, provider) => provider.vignetteIntensity,
+          builder: (context, value, _) {
+            final settings = context.read<SettingsProvider>();
+            return _buildCard(
+              Theme.of(context).colorScheme,
+              children: [
+                _buildPrecisionSlider(
+                  label: "Edge Darkening",
+                  value: value,
+                  min: FilterLimits.minVignetteIntensity,
+                  max: FilterLimits.maxVignetteIntensity,
+                  displayValue:
+                      value <= 0.001 ? "Off" : "${(value * 100).round()}%",
+                  onChanged: (v) => settings.vignetteIntensity = v,
+                ),
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    "Darkens the screen corners for a cinematic lens look.",
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
               ],
             );
@@ -1086,11 +1141,12 @@ class _LivePreview extends StatelessWidget {
             Container(
               color: values.tintColor.withValues(alpha: values.tintIntensity),
             ),
-            // Grain Layer
-            ProceduralFilmGrain(
-              intensity: values.noiseIntensity,
-              scale: values.grainScale,
-              animate: values.animateGrain,
+            // Grain + Vignette (shader on supported devices, CPU fallback otherwise)
+            GrainVignetteStack(
+              noiseIntensity: values.noiseIntensity,
+              grainScale: values.grainScale,
+              animateGrain: values.animateGrain,
+              vignetteIntensity: values.vignetteIntensity,
               blendMode: values.blendMode,
             ),
             Positioned(

@@ -16,6 +16,9 @@ abstract final class FilterLimits {
   static const double minGrainScale = 0.5;
   static const double maxGrainScale = 3.0;
 
+  static const double minVignetteIntensity = 0.0;
+  static const double maxVignetteIntensity = 1.0;
+
   static const int maxPresetNameLength = 40;
 
   static int get blendModeCount => GrainBlendMode.values.length;

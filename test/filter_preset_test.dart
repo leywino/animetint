@@ -22,6 +22,7 @@ void main() {
       grainScale: 1.7,
       animateGrain: true,
       grainBlendMode: 2,
+      vignetteIntensity: 0.55,
     );
 
     final decoded = FilterPreset.fromJson(
@@ -51,6 +52,7 @@ void main() {
       grainScale: 2.0,
       animateGrain: true,
       grainBlendMode: 3,
+      vignetteIntensity: 0.7,
       isBuiltIn: true,
     );
     expect(updated.id, 'custom-2');
@@ -61,6 +63,7 @@ void main() {
     expect(updated.grainScale, 2.0);
     expect(updated.animateGrain, isTrue);
     expect(updated.grainBlendMode, 3);
+    expect(updated.vignetteIntensity, 0.7);
     expect(updated.isBuiltIn, isTrue);
   });
 
@@ -74,6 +77,7 @@ void main() {
     expect(provider.grainScale, 1.0);
     expect(provider.animateGrain, isFalse);
     expect(provider.grainBlendMode, GrainBlendMode.softLight);
+    expect(provider.vignetteIntensity, 0.0);
     expect(provider.theme, ThemeSettings.system);
     provider.dispose();
   });
@@ -131,6 +135,7 @@ void main() {
         grainScale: 2.2,
         animateGrain: true,
         grainBlendMode: 3,
+        vignetteIntensity: 0.3,
       );
       await provider.applyPreset(preset);
 
@@ -140,6 +145,7 @@ void main() {
       expect(prefs.getDouble('grain_scale'), 2.2);
       expect(prefs.getBool('animate_grain'), isTrue);
       expect(prefs.getInt('grain_blend'), 3);
+      expect(prefs.getDouble('vignette_intensity'), 0.3);
       expect(provider.toOverlayPayload(), {
         'tintColor': 0xFFABCDEF,
         'tintIntensity': 0.42,
@@ -147,6 +153,7 @@ void main() {
         'grainScale': 2.2,
         'animateGrain': true,
         'grainBlend': 3,
+        'vignetteIntensity': 0.3,
       });
       expect(gateway.activeChecks, 1);
       expect(gateway.shares, 1);

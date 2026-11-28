@@ -30,7 +30,9 @@ abstract final class _PrefsKeys {
   static const grainScale = 'grain_scale';
   static const animateGrain = 'animate_grain';
   static const grainBlend = 'grain_blend';
+  static const vignetteIntensity = 'vignette_intensity';
   static const theme = 'theme';
+  static const excludedApps = 'excluded_apps';
 }
 
 class SettingsProvider with ChangeNotifier {
@@ -44,6 +46,7 @@ class SettingsProvider with ChangeNotifier {
   static const _defaultTintIntensity = 0.15;
   static const _defaultNoiseIntensity = 0.08;
   static const _defaultGrainScale = 1.0;
+  static const _defaultVignetteIntensity = 0.0;
 
   /// Rapid slider changes are coalesced into one overlay update.
   static const _overlaySyncDelay = Duration(milliseconds: 80);
@@ -181,6 +184,7 @@ class SettingsProvider with ChangeNotifier {
       prefs.setDouble(_PrefsKeys.grainScale, preset.grainScale),
       prefs.setBool(_PrefsKeys.animateGrain, preset.animateGrain),
       prefs.setInt(_PrefsKeys.grainBlend, preset.grainBlendMode),
+      prefs.setDouble(_PrefsKeys.vignetteIntensity, preset.vignetteIntensity),
     ]);
     _overlaySyncTimer?.cancel();
     notifyListeners();
@@ -254,7 +258,8 @@ class SettingsProvider with ChangeNotifier {
       preset.noiseIntensity == noiseIntensity &&
       preset.grainScale == grainScale &&
       preset.animateGrain == animateGrain &&
-      preset.grainBlendMode == grainBlendMode.index;
+      preset.grainBlendMode == grainBlendMode.index &&
+      preset.vignetteIntensity == vignetteIntensity;
 
   /// The preset matching the current settings, if any.
   FilterPreset? get activePreset {
@@ -276,6 +281,7 @@ class SettingsProvider with ChangeNotifier {
     grainScale: grainScale,
     animateGrain: animateGrain,
     grainBlendMode: grainBlendMode.index,
+    vignetteIntensity: vignetteIntensity,
   );
 
   Future<void> _persistCustomPresets() async {
@@ -370,6 +376,49 @@ class SettingsProvider with ChangeNotifier {
     _scheduleOverlaySync();
   }
 
+  // Vignette Settings
+  double get vignetteIntensity => _clamped(
+    prefs.getDouble(_PrefsKeys.vignetteIntensity) ?? _defaultVignetteIntensity,
+    FilterLimits.minVignetteIntensity,
+    FilterLimits.maxVignetteIntensity,
+  );
+
+  set vignetteIntensity(double value) {
+    unawaited(
+      prefs.setDouble(
+        _PrefsKeys.vignetteIntensity,
+        _clamped(
+          value,
+          FilterLimits.minVignetteIntensity,
+          FilterLimits.maxVignetteIntensity,
+        ),
+      ),
+    );
+    _scheduleOverlaySync();
+  }
+
+  // Excluded Apps
+  Set<String> get excludedApps => (prefs.getStringList(_PrefsKeys.excludedApps) ?? <String>[]).toSet();
+
+  Future<void> setExcludedApps(Set<String> packages) async {
+    await prefs.setStringList(_PrefsKeys.excludedApps, packages.toList());
+    notifyListeners();
+  }
+
+  Future<void> addExcludedApp(String packageName) async {
+    final current = excludedApps;
+    if (!current.contains(packageName)) {
+      await setExcludedApps({...current, packageName});
+    }
+  }
+
+  Future<void> removeExcludedApp(String packageName) async {
+    final current = excludedApps;
+    if (current.contains(packageName)) {
+      await setExcludedApps(current.where((p) => p != packageName).toSet());
+    }
+  }
+
   ThemeSettings get theme => _enumAt(
     ThemeSettings.values,
     prefs.getInt(_PrefsKeys.theme),
@@ -388,6 +437,7 @@ class SettingsProvider with ChangeNotifier {
     'grainScale': grainScale,
     'animateGrain': animateGrain,
     'grainBlend': grainBlendMode.index,
+    'vignetteIntensity': vignetteIntensity,
   };
 
   void applyFromPayload(Map<String, dynamic> data) {
@@ -446,6 +496,20 @@ class SettingsProvider with ChangeNotifier {
     final blend = data['grainBlend'];
     if (blend is int && blend >= 0 && blend < FilterLimits.blendModeCount) {
       unawaited(prefs.setInt(_PrefsKeys.grainBlend, blend));
+    }
+
+    final vignette = data['vignetteIntensity'];
+    if (vignette is num && vignette.toDouble().isFinite) {
+      unawaited(
+        prefs.setDouble(
+          _PrefsKeys.vignetteIntensity,
+          _clamped(
+            vignette.toDouble(),
+            FilterLimits.minVignetteIntensity,
+            FilterLimits.maxVignetteIntensity,
+          ),
+        ),
+      );
     }
     notifyListeners();
   }
@@ -532,6 +596,8 @@ class SettingsProvider with ChangeNotifier {
       prefs.remove(_PrefsKeys.grainScale),
       prefs.remove(_PrefsKeys.animateGrain),
       prefs.remove(_PrefsKeys.grainBlend),
+      prefs.remove(_PrefsKeys.vignetteIntensity),
+      prefs.remove(_PrefsKeys.excludedApps),
     ]);
     _overlaySyncTimer?.cancel();
     notifyListeners();

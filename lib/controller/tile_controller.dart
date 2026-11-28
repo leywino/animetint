@@ -51,4 +51,17 @@ class TileController {
       return false;
     }
   }
+
+  /// Applies a preset by ID from the Quick Settings tile.
+  /// This updates the overlay immediately and refreshes the tile state.
+  static Future<bool> applyPresetById(String presetId) async {
+    try {
+      return await _channel
+              .invokeMethod<bool>('applyPreset', {'presetId': presetId})
+              .timeout(_timeout) ??
+          false;
+    } on Object {
+      return false;
+    }
+  }
 }
