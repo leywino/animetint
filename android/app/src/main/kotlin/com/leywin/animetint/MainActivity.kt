@@ -10,6 +10,7 @@ import android.util.Log
 import flutter.overlay.window.flutter_overlay_window.OverlayService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.Result
@@ -21,15 +22,19 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.leywin.animetint/tile"
         private const val SETTINGS_CHANNEL = "com.leywin.animetint/settings"
+        private const val EVENTS_CHANNEL = "com.leywin.animetint/events"
         private const val LOG_TAG = "AnimeTintTile"
     }
 
     private var channel: MethodChannel? = null
     private var settingsChannel: MethodChannel? = null
+    private var eventsChannel: EventChannel? = null
+    private var overlayEventsListener: OverlayEvents.Listener? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerSettingsChannel(flutterEngine)
+        registerEventsChannel(flutterEngine)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         channel?.setMethodCallHandler(object : MethodChannel.MethodCallHandler {
             override fun onMethodCall(call: MethodCall, result: Result) {
@@ -101,7 +106,46 @@ class MainActivity : FlutterActivity() {
         channel = null
         settingsChannel?.setMethodCallHandler(null)
         settingsChannel = null
+        overlayEventsListener?.let { OverlayEvents.remove(it) }
+        overlayEventsListener = null
+        eventsChannel?.setStreamHandler(null)
+        eventsChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    /**
+     * Streams real overlay state changes to Flutter. Emits the observed state on
+     * listen, and again whenever the tile or another native component finishes
+     * starting or stopping the service.
+     */
+    private fun registerEventsChannel(flutterEngine: FlutterEngine) {
+        eventsChannel = EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            EVENTS_CHANNEL,
+        ).also { channel ->
+            channel.setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    val listener = OverlayEvents.Listener { active ->
+                        events?.success(
+                            mapOf("type" to "overlayState", "active" to active),
+                        )
+                    }
+                    overlayEventsListener = listener
+                    OverlayEvents.add(listener)
+                    events?.success(
+                        mapOf(
+                            "type" to "overlayState",
+                            "active" to OverlayService.isRunning,
+                        ),
+                    )
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    overlayEventsListener?.let { OverlayEvents.remove(it) }
+                    overlayEventsListener = null
+                }
+            })
+        }
     }
 
     /**

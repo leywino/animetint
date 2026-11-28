@@ -479,11 +479,76 @@ class SettingsProvider extends FilterSettings {
   /// listening. Throws when the platform refuses to create the window.
   Future<void> enableOverlay() async {
     await _overlayGateway.show();
-    await pushOverlayState(requireActive: false);
+    if (!await _waitForState(active: true)) {
+      throw StateError('Overlay service did not start');
+    }
+    await pushOverlayState();
+    // Persisting the preference is best-effort and must not delay the UI.
+    unawaited(writeOverlayEnabledPreference(true));
   }
 
   /// Hides the overlay window. Throws when the platform call fails.
-  Future<void> disableOverlay() => _overlayGateway.hide();
+  Future<void> disableOverlay() async {
+    await _overlayGateway.hide();
+    if (!await _waitForState(active: false)) {
+      throw StateError('Overlay service did not stop');
+    }
+    unawaited(writeOverlayEnabledPreference(false));
+  }
+
+  /// Polls [isOverlayActive] until it matches [active]. The service start and
+  /// stop are asynchronous, so an immediate read would report the old state and
+  /// make the home switch flip back.
+  Future<bool> _waitForState({
+    required bool active,
+    int attempts = 20,
+    Duration delay = const Duration(milliseconds: 50),
+  }) async {
+    for (var attempt = 0; attempt < attempts; attempt++) {
+      if (await isOverlayActive() == active) return true;
+      await Future<void>.delayed(delay);
+    }
+    return false;
+  }
+
+  /// Whether the user last asked for the overlay to be on. Used to restore the
+  /// filter after the process was killed while it was enabled.
+  Future<bool> readOverlayEnabledPreference() async {
+    try {
+      return await NativeFilterStateStore.channel.invokeMethod<bool>(
+            'getOverlayEnabled',
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException catch (error) {
+      log('Unable to read overlay preference: ${error.message}');
+      return false;
+    }
+  }
+
+  Future<void> writeOverlayEnabledPreference(bool enabled) async {
+    try {
+      await NativeFilterStateStore.channel.invokeMethod<bool>(
+        'setOverlayEnabled',
+        {'enabled': enabled},
+      );
+    } on MissingPluginException {
+      // No native side (tests, desktop).
+    } on PlatformException catch (error) {
+      log('Unable to persist overlay preference: ${error.message}');
+    }
+  }
+
+  /// Re-enables the overlay when the user had it on but the process (and with
+  /// it the service) was killed. No-op when it is already running or was
+  /// explicitly disabled.
+  Future<bool> restoreOverlayIfEnabled() async {
+    if (await isOverlayActive()) return false;
+    if (!await readOverlayEnabledPreference()) return false;
+    await enableOverlay();
+    return true;
+  }
 
   Future<void> _pushToOverlay() async {
     try {

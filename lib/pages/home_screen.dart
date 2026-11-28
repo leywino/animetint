@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:animetint/components/grain_vignette_stack.dart';
 import 'package:animetint/controller/exclusion_controller.dart';
+import 'package:animetint/controller/overlay_events.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/controller/tile_controller.dart';
 import 'package:animetint/models/filter_limits.dart';
@@ -36,55 +37,77 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isOverlayActive = false;
   bool _isToggling = false;
-  Timer? _statusPollTimer;
+  StreamSubscription<bool>? _overlayEvents;
+
+  /// Guards against an older [isOverlayActive] reply overwriting a newer event.
+  int _statusRequest = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_fetchOverlayStatus());
-    _startStatusPolling();
+    _overlayEvents = OverlayEvents.overlayStateChanges.listen(
+      _applyOverlayState,
+    );
+    unawaited(_initialiseOverlayState());
+  }
+
+  /// Reads the real overlay state and restores the filter when the process was
+  /// killed while the user had it enabled.
+  Future<void> _initialiseOverlayState() async {
+    await _fetchOverlayStatus();
+    if (!mounted || _isOverlayActive || _isToggling) return;
+    try {
+      final restored =
+          await context.read<SettingsProvider>().restoreOverlayIfEnabled();
+      if (restored && mounted) {
+        _applyOverlayState(true);
+      }
+    } on Object catch (error) {
+      debugPrint('Overlay restore failed: $error');
+    }
   }
 
   @override
   void dispose() {
-    _stopStatusPolling();
+    final events = _overlayEvents;
+    _overlayEvents = null;
+    if (events != null) unawaited(events.cancel());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Re-sync when returning to the app: the overlay may have been toggled
-    // from the Quick Settings tile or killed while backgrounded.
-    if (state == AppLifecycleState.resumed) {
-      unawaited(_fetchOverlayStatus());
-      _startStatusPolling();
-    } else {
-      _stopStatusPolling();
+    if (state != AppLifecycleState.resumed) return;
+    // The tile or another native screen may have changed the overlay state and
+    // the filter values while the app was backgrounded.
+    unawaited(_refreshSettingsFromStore());
+    unawaited(_fetchOverlayStatus());
+  }
+
+  Future<void> _refreshSettingsFromStore() async {
+    try {
+      await context.read<SettingsProvider>().refreshFromStore();
+    } on Object catch (error) {
+      debugPrint('Settings refresh failed: $error');
     }
   }
 
-  /// Quick Settings can change the overlay without a lifecycle event, so poll
-  /// while this screen is in the foreground. The interval is deliberately
-  /// coarse; it only notices external changes.
-  void _startStatusPolling() {
-    _statusPollTimer ??= Timer.periodic(
-      const Duration(seconds: 2),
-      (_) => _fetchOverlayStatus(),
-    );
-  }
-
-  void _stopStatusPolling() {
-    _statusPollTimer?.cancel();
-    _statusPollTimer = null;
+  void _applyOverlayState(bool active) {
+    // Any in-flight status read was started before this event: discard it.
+    _statusRequest++;
+    if (!mounted || active == _isOverlayActive) return;
+    setState(() => _isOverlayActive = active);
   }
 
   Future<void> _fetchOverlayStatus() async {
-    if (!mounted) return;
+    final request = ++_statusRequest;
     final isActive = await context.read<SettingsProvider>().isOverlayActive();
-    if (!mounted || isActive == _isOverlayActive) return;
-    setState(() => _isOverlayActive = isActive);
+    if (!mounted || request != _statusRequest) return;
+    if (isActive != _isOverlayActive) {
+      setState(() => _isOverlayActive = isActive);
+    }
   }
 
   Future<void> _toggleOverlay(bool isEnabled, SettingsProvider provider) async {
