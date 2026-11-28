@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:developer';
 import 'package:animetint/components/overlay.dart';
+import 'package:animetint/controller/filter_state.dart';
 import 'package:animetint/pages/home_screen.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/pages/permissions_screen.dart';
@@ -14,23 +14,28 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   final firstLaunchCompleted = prefs.getBool("first_launch_completed") ?? false;
 
-  runApp(MyApp(prefs: prefs, firstLaunchCompleted: firstLaunchCompleted));
+  // Hydrate the canonical native settings before the first frame so the UI
+  // never flashes default values over the user's saved filter.
+  final settings = SettingsProvider(prefs);
+  await settings.load();
+
+  runApp(MyApp(settings: settings, firstLaunchCompleted: firstLaunchCompleted));
 }
 
 class MyApp extends StatelessWidget {
-  final SharedPreferences prefs;
+  final SettingsProvider settings;
   final bool firstLaunchCompleted;
 
   const MyApp({
     super.key,
-    required this.prefs,
+    required this.settings,
     required this.firstLaunchCompleted,
   });
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider(
-      create: (context) => SettingsProvider(prefs),
+    return ChangeNotifierProvider<SettingsProvider>.value(
+      value: settings,
       child: _AppRoot(firstLaunchCompleted: firstLaunchCompleted),
     );
   }
@@ -99,15 +104,14 @@ class _AppRootState extends State<_AppRoot> with WidgetsBindingObserver {
 
 @pragma("vm:entry-point")
 void overlayMain() async {
-  log("✅ Overlay Entry Point Reached");
-
   WidgetsFlutterBinding.ensureInitialized();
-  final prefs = await SharedPreferences.getInstance();
 
+  // The overlay isolate never reads preferences: it starts from the shared
+  // defaults and receives the current filter through the overlay channel. That
+  // keeps a single source of truth in the native store.
   runApp(
-    ChangeNotifierProvider(
-      // The overlay never manages presets, so skip parsing them here.
-      create: (context) => SettingsProvider(prefs, loadPresets: false),
+    ChangeNotifierProvider<FilterSettings>(
+      create: (context) => FilterSettings(),
       child: const MaterialApp(
         debugShowCheckedModeBanner: false,
         home: OverlayScreen(),

@@ -1,3 +1,4 @@
+import 'package:animetint/controller/filter_state.dart';
 import 'package:animetint/models/filter_limits.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -31,6 +32,35 @@ class FilterPreset {
   final bool isBuiltIn;
 
   Color get color => Color(tintColor);
+
+  /// The filter values this preset applies, in the canonical state shape.
+  FilterState toFilterState() => FilterState(
+    tintColor: tintColor,
+    tintIntensity: tintIntensity,
+    noiseIntensity: noiseIntensity,
+    grainScale: grainScale,
+    animateGrain: animateGrain,
+    grainBlendMode: grainBlendMode,
+    vignetteIntensity: vignetteIntensity,
+  );
+
+  factory FilterPreset.fromFilterState({
+    required String id,
+    required String name,
+    required FilterState state,
+    bool isBuiltIn = false,
+  }) => FilterPreset(
+    id: id,
+    name: name,
+    tintColor: state.tintColor,
+    tintIntensity: state.tintIntensity,
+    noiseIntensity: state.noiseIntensity,
+    grainScale: state.grainScale,
+    animateGrain: state.animateGrain,
+    grainBlendMode: state.grainBlendMode,
+    vignetteIntensity: state.vignetteIntensity,
+    isBuiltIn: isBuiltIn,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,

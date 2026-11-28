@@ -1,3 +1,4 @@
+import 'package:animetint/controller/filter_state_store.dart';
 import 'package:animetint/controller/overlay_gateway.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/pages/home_screen.dart';
@@ -41,6 +42,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late _FakeOverlayGateway gateway;
+  late MemoryFilterStateStore store;
   late SettingsProvider provider;
 
   const tileChannel = MethodChannel('com.leywin.animetint/tile');
@@ -50,9 +52,11 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(tileChannel, (call) async => null);
     gateway = _FakeOverlayGateway();
+    store = MemoryFilterStateStore();
     provider = SettingsProvider(
       await SharedPreferences.getInstance(),
       overlayGateway: gateway,
+      store: store,
     );
   });
 

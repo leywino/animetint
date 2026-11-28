@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:developer';
 
 import 'package:animetint/components/grain_vignette_stack.dart';
-import 'package:animetint/controller/settings_provider.dart';
+import 'package:animetint/controller/filter_state.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -38,7 +38,7 @@ class _OverlayScreenState extends State<OverlayScreen> {
     try {
       final decoded = jsonDecode(event);
       if (decoded is Map) {
-        context.read<SettingsProvider>().applyFromPayload(
+        context.read<FilterSettings>().applyFromPayload(
           Map<String, dynamic>.from(decoded),
         );
       }
@@ -57,7 +57,7 @@ class _OverlayScreenState extends State<OverlayScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = context.watch<SettingsProvider>();
+    final settings = context.watch<FilterSettings>();
     final tintIntensity = settings.tintIntensity;
 
     return Material(

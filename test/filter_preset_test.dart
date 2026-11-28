@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:ui' show Color;
 
+import 'package:animetint/controller/filter_state.dart';
+import 'package:animetint/controller/filter_state_store.dart';
 import 'package:animetint/controller/overlay_gateway.dart';
 import 'package:animetint/controller/settings_provider.dart';
 import 'package:animetint/models/filter_limits.dart';
@@ -124,7 +126,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final gateway = _FakeOverlayGateway();
-      final provider = SettingsProvider(prefs, overlayGateway: gateway);
+      final store = MemoryFilterStateStore();
+      final provider = SettingsProvider(
+        prefs,
+        overlayGateway: gateway,
+        store: store,
+      );
 
       const preset = FilterPreset(
         id: 'test',
@@ -139,13 +146,8 @@ void main() {
       );
       await provider.applyPreset(preset);
 
-      expect(prefs.getInt('tint_color'), 0xFFABCDEF);
-      expect(prefs.getDouble('tint_intensity'), 0.42);
-      expect(prefs.getDouble('noise_intensity'), 0.35);
-      expect(prefs.getDouble('grain_scale'), 2.2);
-      expect(prefs.getBool('animate_grain'), isTrue);
-      expect(prefs.getInt('grain_blend'), 3);
-      expect(prefs.getDouble('vignette_intensity'), 0.3);
+      expect(store.writes, 1);
+      expect(store.value, preset.toFilterState());
       expect(provider.toOverlayPayload(), {
         'tintColor': 0xFFABCDEF,
         'tintIntensity': 0.42,
@@ -235,7 +237,9 @@ void main() {
       final reloaded = SettingsProvider(prefs);
       expect(reloaded.customPresets.single.name, 'Reading');
 
-      await prefs.setDouble('tint_intensity', 0.6);
+      reloaded.replaceFilterState(
+        reloaded.filterState.copyWith(tintIntensity: 0.6),
+      );
       await reloaded.updatePreset(saved!.id);
       expect(reloaded.customPresets.single.tintIntensity, 0.6);
       expect(await reloaded.renamePreset(saved.id, 'New name'), isTrue);
@@ -334,7 +338,12 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final gateway = _FakeOverlayGateway();
-      final provider = SettingsProvider(prefs, overlayGateway: gateway);
+      final store = MemoryFilterStateStore();
+      final provider = SettingsProvider(
+        prefs,
+        overlayGateway: gateway,
+        store: store,
+      );
 
       provider.tintIntensity = 0.2;
       expect(gateway.shares, 0);

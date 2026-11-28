@@ -25,13 +25,16 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "com.leywin.animetint/tile"
+        private const val SETTINGS_CHANNEL = "com.leywin.animetint/settings"
         private const val LOG_TAG = "AnimeTintTile"
     }
 
     private var channel: MethodChannel? = null
+    private var settingsChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registerSettingsChannel(flutterEngine)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         channel?.setMethodCallHandler(object : MethodChannel.MethodCallHandler {
             override fun onMethodCall(call: MethodCall, result: Result) {
@@ -101,7 +104,40 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         channel?.setMethodCallHandler(null)
         channel = null
+        settingsChannel?.setMethodCallHandler(null)
+        settingsChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    /**
+     * Exposes the canonical native preference store to Dart. The Flutter app
+     * keeps an in-memory copy and writes through this channel; the tile, the
+     * overlay service and the exclusion activity read the same file directly.
+     */
+    private fun registerSettingsChannel(flutterEngine: FlutterEngine) {
+        settingsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SETTINGS_CHANNEL,
+        ).also { settings ->
+            settings.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "readFilterState" ->
+                        result.success(AnimeTintPrefs.readFilterState(this))
+                    "writeFilterState" -> {
+                        AnimeTintPrefs.writeFilterState(this, call.arguments<Any?>() as? Map<*, *>)
+                        result.success(true)
+                    }
+                    "getOverlayEnabled" ->
+                        result.success(AnimeTintPrefs.isOverlayEnabled(this))
+                    "setOverlayEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        AnimeTintPrefs.setOverlayEnabled(this, enabled)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
     }
 
     /**

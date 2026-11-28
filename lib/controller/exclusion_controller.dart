@@ -53,7 +53,9 @@ class ExclusionController {
   /// Opens the exclusion settings activity.
   static Future<void> openExclusionSettings() async {
     try {
-      await _channel.invokeMethod<void>('openExclusionSettings').timeout(_timeout);
+      await _channel
+          .invokeMethod<void>('openExclusionSettings')
+          .timeout(_timeout);
     } on Object {
       // Ignore: best effort
     }

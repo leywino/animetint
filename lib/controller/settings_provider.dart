@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer';
 
+import 'package:animetint/controller/filter_state.dart';
+import 'package:animetint/controller/filter_state_store.dart';
 import 'package:animetint/controller/overlay_gateway.dart';
-import 'package:animetint/models/filter_limits.dart';
 import 'package:animetint/models/filter_preset.dart';
 import 'package:animetint/models/grain_blend_mode.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,49 +22,115 @@ enum ThemeSettings {
   };
 }
 
-/// Persisted preference keys, defined once so the getters, setters, overlay
-/// payload and reset path can never drift apart.
+/// Preferences owned by Flutter only. Everything the native services need lives
+/// in the canonical native store instead (see [FilterStateStore]).
 abstract final class _PrefsKeys {
-  static const tintColor = 'tint_color';
-  static const tintIntensity = 'tint_intensity';
-  static const noiseIntensity = 'noise_intensity';
-  static const grainScale = 'grain_scale';
-  static const animateGrain = 'animate_grain';
-  static const grainBlend = 'grain_blend';
-  static const vignetteIntensity = 'vignette_intensity';
   static const theme = 'theme';
-  static const excludedApps = 'excluded_apps';
+
+  /// Keys written by releases before the native store existed.
+  static const legacyFilterKeys = [
+    'tint_color',
+    'tint_intensity',
+    'noise_intensity',
+    'grain_scale',
+    'animate_grain',
+    'grain_blend',
+    'vignette_intensity',
+    'excluded_apps',
+  ];
 }
 
-class SettingsProvider with ChangeNotifier {
+class SettingsProvider extends FilterSettings {
   static const customPresetsKey = 'custom_presets';
 
   /// Version of the persisted preset document. Older installs stored a bare
   /// JSON list; [loadCustomPresets] still reads that legacy shape.
   static const presetStorageVersion = 1;
 
-  static const _defaultTintColor = 0xFFFFB74D;
-  static const _defaultTintIntensity = 0.15;
-  static const _defaultNoiseIntensity = 0.08;
-  static const _defaultGrainScale = 1.0;
-  static const _defaultVignetteIntensity = 0.0;
-
-  /// Rapid slider changes are coalesced into one overlay update.
+  /// Rapid slider changes are coalesced into one native write and one overlay
+  /// update instead of one per animation frame.
   static const _overlaySyncDelay = Duration(milliseconds: 80);
+  static const _persistDelay = Duration(milliseconds: 120);
 
   final SharedPreferences prefs;
+  final FilterStateStore _store;
   final OverlayGateway _overlayGateway;
   List<FilterPreset> _customPresets = [];
   int _presetRevision = 0;
   int _presetLoadIssueCount = 0;
   Timer? _overlaySyncTimer;
+  Timer? _persistTimer;
+  bool _loaded = false;
 
   SettingsProvider(
     this.prefs, {
     OverlayGateway? overlayGateway,
+    FilterStateStore? store,
     bool loadPresets = true,
-  }) : _overlayGateway = overlayGateway ?? const FlutterOverlayGateway() {
+  }) : _overlayGateway = overlayGateway ?? const FlutterOverlayGateway(),
+       _store = store ?? const NativeFilterStateStore() {
     if (loadPresets) loadCustomPresets();
+  }
+
+  /// Hydrates the in-memory state from the canonical native store, migrating
+  /// the legacy `flutter.`-prefixed values on first launch after an upgrade.
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+
+    FilterState? stored;
+    try {
+      stored = await _store.read();
+    } on Object catch (error) {
+      log('Unable to read stored filter state: $error');
+    }
+
+    if (stored == null) {
+      final legacy = _readLegacyState();
+      stored = legacy ?? FilterState.defaults;
+      await _store.write(stored);
+      if (legacy != null) await _clearLegacyKeys();
+    }
+    replaceFilterState(stored, notify: false);
+    notifyListeners();
+  }
+
+  /// Re-reads the native store. Used when returning to the app after the Quick
+  /// Settings tile, the overlay or another native activity changed the values.
+  Future<void> refreshFromStore() async {
+    // Flush any debounced local write first so the read cannot resurrect older
+    // values over a change the user just made.
+    if (_persistTimer != null) await _persistNow();
+    final stored = await _store.read();
+    if (stored == null || stored == filterState) return;
+    _overlaySyncTimer?.cancel();
+    _overlaySyncTimer = null;
+    replaceFilterState(stored);
+    await _pushToOverlay();
+  }
+
+  FilterState? _readLegacyState() {
+    if (!_PrefsKeys.legacyFilterKeys.any(prefs.containsKey)) return null;
+    try {
+      return FilterState.fromMap({
+        'tintColor': prefs.get('tint_color'),
+        'tintIntensity': prefs.get('tint_intensity'),
+        'noiseIntensity': prefs.get('noise_intensity'),
+        'grainScale': prefs.get('grain_scale'),
+        'animateGrain': prefs.get('animate_grain'),
+        'grainBlend': prefs.get('grain_blend'),
+        'vignetteIntensity': prefs.get('vignette_intensity'),
+      });
+    } on Object catch (error) {
+      log('Unable to migrate legacy filter settings: $error');
+      return null;
+    }
+  }
+
+  Future<void> _clearLegacyKeys() async {
+    for (final key in _PrefsKeys.legacyFilterKeys) {
+      await prefs.remove(key);
+    }
   }
 
   List<FilterPreset> get customPresets => List.unmodifiable(_customPresets);
@@ -177,17 +244,10 @@ class SettingsProvider with ChangeNotifier {
   }
 
   Future<void> applyPreset(FilterPreset preset) async {
-    await Future.wait([
-      prefs.setInt(_PrefsKeys.tintColor, preset.tintColor),
-      prefs.setDouble(_PrefsKeys.tintIntensity, preset.tintIntensity),
-      prefs.setDouble(_PrefsKeys.noiseIntensity, preset.noiseIntensity),
-      prefs.setDouble(_PrefsKeys.grainScale, preset.grainScale),
-      prefs.setBool(_PrefsKeys.animateGrain, preset.animateGrain),
-      prefs.setInt(_PrefsKeys.grainBlend, preset.grainBlendMode),
-      prefs.setDouble(_PrefsKeys.vignetteIntensity, preset.vignetteIntensity),
-    ]);
     _overlaySyncTimer?.cancel();
-    notifyListeners();
+    _persistTimer?.cancel();
+    replaceFilterState(preset.toFilterState());
+    await _persistNow();
     await _pushToOverlay();
   }
 
@@ -253,13 +313,7 @@ class SettingsProvider with ChangeNotifier {
 
   /// Whether the current filter values are exactly this preset.
   bool matchesPreset(FilterPreset preset) =>
-      preset.tintColor == tintColor.toARGB32() &&
-      preset.tintIntensity == tintIntensity &&
-      preset.noiseIntensity == noiseIntensity &&
-      preset.grainScale == grainScale &&
-      preset.animateGrain == animateGrain &&
-      preset.grainBlendMode == grainBlendMode.index &&
-      preset.vignetteIntensity == vignetteIntensity;
+      preset.toFilterState() == filterState;
 
   /// The preset matching the current settings, if any.
   FilterPreset? get activePreset {
@@ -275,13 +329,13 @@ class SettingsProvider with ChangeNotifier {
   FilterPreset _capturePreset(String id, String name) => FilterPreset(
     id: id,
     name: name,
-    tintColor: tintColor.toARGB32(),
-    tintIntensity: tintIntensity,
-    noiseIntensity: noiseIntensity,
-    grainScale: grainScale,
-    animateGrain: animateGrain,
-    grainBlendMode: grainBlendMode.index,
-    vignetteIntensity: vignetteIntensity,
+    tintColor: filterState.tintColor,
+    tintIntensity: filterState.tintIntensity,
+    noiseIntensity: filterState.noiseIntensity,
+    grainScale: filterState.grainScale,
+    animateGrain: filterState.animateGrain,
+    grainBlendMode: filterState.grainBlendMode,
+    vignetteIntensity: filterState.vignetteIntensity,
   );
 
   Future<void> _persistCustomPresets() async {
@@ -292,132 +346,35 @@ class SettingsProvider with ChangeNotifier {
     await prefs.setString(customPresetsKey, json);
   }
 
-  // Tint Settings
-  Color get tintColor =>
-      Color(prefs.getInt(_PrefsKeys.tintColor) ?? _defaultTintColor);
+  // Filter setters -----------------------------------------------------------
 
-  set tintColor(Color color) {
-    unawaited(prefs.setInt(_PrefsKeys.tintColor, color.toARGB32()));
+  void _update(FilterState next) {
+    if (next == filterState) return;
+    replaceFilterState(next);
+    _schedulePersistence();
     _scheduleOverlaySync();
   }
 
-  double get tintIntensity => _clamped(
-    prefs.getDouble(_PrefsKeys.tintIntensity) ?? _defaultTintIntensity,
-    FilterLimits.minTintIntensity,
-    FilterLimits.maxTintIntensity,
-  );
+  set tintColor(Color color) =>
+      _update(filterState.copyWith(tintColor: color.toARGB32()));
 
-  set tintIntensity(double value) {
-    unawaited(
-      prefs.setDouble(
-        _PrefsKeys.tintIntensity,
-        _clamped(
-          value,
-          FilterLimits.minTintIntensity,
-          FilterLimits.maxTintIntensity,
-        ),
-      ),
-    );
-    _scheduleOverlaySync();
-  }
+  set tintIntensity(double value) =>
+      _update(filterState.copyWith(tintIntensity: value));
 
-  // Advanced Noise / Film Grain Settings
-  double get noiseIntensity => _clamped(
-    prefs.getDouble(_PrefsKeys.noiseIntensity) ?? _defaultNoiseIntensity,
-    FilterLimits.minNoiseIntensity,
-    FilterLimits.maxNoiseIntensity,
-  );
+  set noiseIntensity(double value) =>
+      _update(filterState.copyWith(noiseIntensity: value));
 
-  set noiseIntensity(double value) {
-    unawaited(
-      prefs.setDouble(
-        _PrefsKeys.noiseIntensity,
-        _clamped(
-          value,
-          FilterLimits.minNoiseIntensity,
-          FilterLimits.maxNoiseIntensity,
-        ),
-      ),
-    );
-    _scheduleOverlaySync();
-  }
+  set grainScale(double value) =>
+      _update(filterState.copyWith(grainScale: value));
 
-  double get grainScale => _clamped(
-    prefs.getDouble(_PrefsKeys.grainScale) ?? _defaultGrainScale,
-    FilterLimits.minGrainScale,
-    FilterLimits.maxGrainScale,
-  );
+  set animateGrain(bool value) =>
+      _update(filterState.copyWith(animateGrain: value));
 
-  set grainScale(double value) {
-    unawaited(
-      prefs.setDouble(
-        _PrefsKeys.grainScale,
-        _clamped(value, FilterLimits.minGrainScale, FilterLimits.maxGrainScale),
-      ),
-    );
-    _scheduleOverlaySync();
-  }
+  set grainBlendMode(GrainBlendMode mode) =>
+      _update(filterState.copyWith(grainBlendMode: mode.index));
 
-  bool get animateGrain => prefs.getBool(_PrefsKeys.animateGrain) ?? false;
-
-  set animateGrain(bool value) {
-    unawaited(prefs.setBool(_PrefsKeys.animateGrain, value));
-    _scheduleOverlaySync();
-  }
-
-  GrainBlendMode get grainBlendMode => _enumAt(
-    GrainBlendMode.values,
-    prefs.getInt(_PrefsKeys.grainBlend),
-    GrainBlendMode.softLight,
-  );
-
-  set grainBlendMode(GrainBlendMode mode) {
-    unawaited(prefs.setInt(_PrefsKeys.grainBlend, mode.index));
-    _scheduleOverlaySync();
-  }
-
-  // Vignette Settings
-  double get vignetteIntensity => _clamped(
-    prefs.getDouble(_PrefsKeys.vignetteIntensity) ?? _defaultVignetteIntensity,
-    FilterLimits.minVignetteIntensity,
-    FilterLimits.maxVignetteIntensity,
-  );
-
-  set vignetteIntensity(double value) {
-    unawaited(
-      prefs.setDouble(
-        _PrefsKeys.vignetteIntensity,
-        _clamped(
-          value,
-          FilterLimits.minVignetteIntensity,
-          FilterLimits.maxVignetteIntensity,
-        ),
-      ),
-    );
-    _scheduleOverlaySync();
-  }
-
-  // Excluded Apps
-  Set<String> get excludedApps => (prefs.getStringList(_PrefsKeys.excludedApps) ?? <String>[]).toSet();
-
-  Future<void> setExcludedApps(Set<String> packages) async {
-    await prefs.setStringList(_PrefsKeys.excludedApps, packages.toList());
-    notifyListeners();
-  }
-
-  Future<void> addExcludedApp(String packageName) async {
-    final current = excludedApps;
-    if (!current.contains(packageName)) {
-      await setExcludedApps({...current, packageName});
-    }
-  }
-
-  Future<void> removeExcludedApp(String packageName) async {
-    final current = excludedApps;
-    if (current.contains(packageName)) {
-      await setExcludedApps(current.where((p) => p != packageName).toSet());
-    }
-  }
+  set vignetteIntensity(double value) =>
+      _update(filterState.copyWith(vignetteIntensity: value));
 
   ThemeSettings get theme => _enumAt(
     ThemeSettings.values,
@@ -430,94 +387,9 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  Map<String, dynamic> toOverlayPayload() => {
-    'tintColor': tintColor.toARGB32(),
-    'tintIntensity': tintIntensity,
-    'noiseIntensity': noiseIntensity,
-    'grainScale': grainScale,
-    'animateGrain': animateGrain,
-    'grainBlend': grainBlendMode.index,
-    'vignetteIntensity': vignetteIntensity,
-  };
-
-  void applyFromPayload(Map<String, dynamic> data) {
-    final color = data['tintColor'];
-    if (color is int) {
-      unawaited(prefs.setInt(_PrefsKeys.tintColor, color));
-    }
-
-    final tint = data['tintIntensity'];
-    if (tint is num && tint.toDouble().isFinite) {
-      unawaited(
-        prefs.setDouble(
-          _PrefsKeys.tintIntensity,
-          _clamped(
-            tint.toDouble(),
-            FilterLimits.minTintIntensity,
-            FilterLimits.maxTintIntensity,
-          ),
-        ),
-      );
-    }
-
-    final noise = data['noiseIntensity'];
-    if (noise is num && noise.toDouble().isFinite) {
-      unawaited(
-        prefs.setDouble(
-          _PrefsKeys.noiseIntensity,
-          _clamped(
-            noise.toDouble(),
-            FilterLimits.minNoiseIntensity,
-            FilterLimits.maxNoiseIntensity,
-          ),
-        ),
-      );
-    }
-
-    final scale = data['grainScale'];
-    if (scale is num && scale.toDouble().isFinite) {
-      unawaited(
-        prefs.setDouble(
-          _PrefsKeys.grainScale,
-          _clamped(
-            scale.toDouble(),
-            FilterLimits.minGrainScale,
-            FilterLimits.maxGrainScale,
-          ),
-        ),
-      );
-    }
-
-    final animate = data['animateGrain'];
-    if (animate is bool) {
-      unawaited(prefs.setBool(_PrefsKeys.animateGrain, animate));
-    }
-
-    final blend = data['grainBlend'];
-    if (blend is int && blend >= 0 && blend < FilterLimits.blendModeCount) {
-      unawaited(prefs.setInt(_PrefsKeys.grainBlend, blend));
-    }
-
-    final vignette = data['vignetteIntensity'];
-    if (vignette is num && vignette.toDouble().isFinite) {
-      unawaited(
-        prefs.setDouble(
-          _PrefsKeys.vignetteIntensity,
-          _clamped(
-            vignette.toDouble(),
-            FilterLimits.minVignetteIntensity,
-            FilterLimits.maxVignetteIntensity,
-          ),
-        ),
-      );
-    }
-    notifyListeners();
-  }
-
-  /// Notifies listeners immediately (for the live preview) and pushes the
-  /// latest values to the overlay after the user pauses.
+  /// Notifies listeners immediately (for the live preview), then coalesces the
+  /// native write and the overlay push.
   void _scheduleOverlaySync() {
-    notifyListeners();
     _overlaySyncTimer?.cancel();
     _overlaySyncTimer = Timer(
       _overlaySyncDelay,
@@ -525,11 +397,23 @@ class SettingsProvider with ChangeNotifier {
     );
   }
 
-  /// Cancels a pending debounce and pushes the current values right away.
+  void _schedulePersistence() {
+    _persistTimer?.cancel();
+    _persistTimer = Timer(_persistDelay, () => unawaited(_persistNow()));
+  }
+
+  Future<void> _persistNow() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    await _store.write(filterState);
+  }
+
+  /// Cancels pending debounces and writes/pushes the current values right away.
   /// Call this when the app is being backgrounded or the overlay is closing.
   Future<void> flushOverlaySync() async {
     _overlaySyncTimer?.cancel();
     _overlaySyncTimer = null;
+    await _persistNow();
     await _pushToOverlay();
   }
 
@@ -589,23 +473,12 @@ class SettingsProvider with ChangeNotifier {
   }
 
   Future<void> resetSettings() async {
-    await Future.wait([
-      prefs.remove(_PrefsKeys.noiseIntensity),
-      prefs.remove(_PrefsKeys.tintColor),
-      prefs.remove(_PrefsKeys.tintIntensity),
-      prefs.remove(_PrefsKeys.grainScale),
-      prefs.remove(_PrefsKeys.animateGrain),
-      prefs.remove(_PrefsKeys.grainBlend),
-      prefs.remove(_PrefsKeys.vignetteIntensity),
-      prefs.remove(_PrefsKeys.excludedApps),
-    ]);
     _overlaySyncTimer?.cancel();
-    notifyListeners();
+    _overlaySyncTimer = null;
+    replaceFilterState(FilterState.defaults);
+    await _persistNow();
     await _pushToOverlay();
   }
-
-  static double _clamped(double value, double min, double max) =>
-      value.isFinite ? value.clamp(min, max).toDouble() : min;
 
   static T _enumAt<T extends Enum>(List<T> values, int? index, T fallback) =>
       index != null && index >= 0 && index < values.length
@@ -615,6 +488,7 @@ class SettingsProvider with ChangeNotifier {
   @override
   void dispose() {
     _overlaySyncTimer?.cancel();
+    _persistTimer?.cancel();
     super.dispose();
   }
 }
