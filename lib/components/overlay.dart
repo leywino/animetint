@@ -34,16 +34,22 @@ class _OverlayScreenState extends State<OverlayScreen> {
 
   void _applyPayload(dynamic event) {
     if (!mounted) return;
-    if (event is! String) return;
-    try {
-      final decoded = jsonDecode(event);
-      if (decoded is Map) {
-        context.read<FilterSettings>().applyFromPayload(
-          Map<String, dynamic>.from(decoded),
-        );
+    Object? decoded = event;
+    if (decoded is String) {
+      try {
+        decoded = jsonDecode(decoded);
+      } on FormatException catch (error) {
+        log('Overlay sync decode error: $error');
+        return;
       }
+    }
+    if (decoded is! Map) return;
+    try {
+      context.read<FilterSettings>().applyFromPayload(
+        Map<String, dynamic>.from(decoded),
+      );
     } on Object catch (error) {
-      log('Overlay sync parse error: $error');
+      log('Overlay sync apply error: $error');
     }
   }
 

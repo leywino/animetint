@@ -168,6 +168,13 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
   }
 }
 
+/// Transform applied to the noise tile: shift by a whole-pixel jitter offset,
+/// then scale the texture by the grain size multiplier.
+Matrix4 grainTileMatrix(double scale, Offset jitter) =>
+    Matrix4.identity()
+      ..translateByDouble(jitter.dx, jitter.dy, 0.0, 1.0)
+      ..scaleByDouble(scale, scale, 1.0, 1.0);
+
 class FilmGrainPainter extends CustomPainter {
   final ui.Image tile;
   final double intensity;
@@ -187,11 +194,7 @@ class FilmGrainPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty || intensity <= 0 || scale <= 0) return;
 
-    final offset = jitter.value;
-    final Matrix4 matrix =
-        Matrix4.identity()
-          ..translateByDouble(offset.dx, offset.dy, 0.0, 1.0)
-          ..scaleByDouble(scale, scale, 1.0, 1.0);
+    final Matrix4 matrix = grainTileMatrix(scale, jitter.value);
 
     final Paint paint =
         Paint()
