@@ -71,20 +71,15 @@ public class OverlayService extends Service implements View.OnTouchListener {
     private MethodChannel flutterChannel;
     private BasicMessageChannel<Object> overlayMessageChannel;
     private final WindowSetup windowSetup = WindowSetup.getInstance();
-    private int clickableFlag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-
     private Handler mAnimationHandler = new Handler(Looper.getMainLooper());
     private float lastX, lastY;
     private float dragRemainderX, dragRemainderY; // accumulate sub-pixel drag deltas
     private int lastYPosition;
     private boolean dragging;
     private boolean isOverlayWindowVisible = true;
-    private boolean fullCoverHeight;
-    private int lastVisibleWidthPx = 0;
-    private int lastVisibleHeightPx = 0;
     private int dragSlopSquared = 576; // (24px)^2, overwritten by system touch slop in onCreate
-    private static final float MAXIMUM_OPACITY_ALLOWED_FOR_S_AND_HIGHER = 0.8f;
+    /** Sentinel used by the Dart API for "cover the whole display". */
+    private static final int FULL_COVER = -1999;
     private Point szWindow = new Point();
     private Timer mTrayAnimationTimer;
     private TrayAnimationTimerTask mTrayTimerTask;
@@ -112,15 +107,19 @@ public class OverlayService extends Service implements View.OnTouchListener {
             mTrayTimerTask = null;
         }
         removeDismissView();
-        if (windowManager != null) {
-            windowManager.removeView(flutterView);
-            windowManager = null;
-            flutterView.detachFromFlutterEngine();
-            flutterView = null;
-        }
+        removeOverlayView();
         isRunning = false;
         NotificationManager notificationManager = (NotificationManager) getApplicationContext().getSystemService(Context.NOTIFICATION_SERVICE);
-        notificationManager.cancel(OverlayConstants.NOTIFICATION_ID);
+        if (notificationManager != null) {
+            notificationManager.cancel(OverlayConstants.NOTIFICATION_ID);
+        }
+        // The engine stays cached so reopening the overlay is instant. Pause it so the
+        // detached isolate stops requesting frames (tickers, grain animation timers)
+        // while the overlay is closed.
+        FlutterEngine engine = FlutterEngineCache.getInstance().get(OverlayConstants.CACHED_TAG);
+        if (engine != null) {
+            engine.getLifecycleChannel().appIsPaused();
+        }
         instance = null;
     }
 
@@ -128,32 +127,43 @@ public class OverlayService extends Service implements View.OnTouchListener {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         mResources = getApplicationContext().getResources();
+        if (intent == null) {
+            return START_STICKY;
+        }
 
         boolean isCloseWindow = intent.getBooleanExtra(INTENT_EXTRA_IS_CLOSE_WINDOW, false);
         if (isCloseWindow) {
             cleanupAndStopSelf();
+            return START_NOT_STICKY;
+        }
+
+        // A second start request (tile tapped twice, showOverlay called again while
+        // the overlay is alive) must reuse the attached view instead of adding a
+        // second FlutterView to the same engine.
+        if (flutterView != null && windowManager != null) {
+            Log.d("OverlayService", "Overlay already attached, reusing existing view");
+            applyOverlayVisible(true);
             return START_STICKY;
         }
 
-        if (windowManager != null) {
-            cleanupAndStopSelf();
+        FlutterEngine engine = FlutterEngineCache.getInstance().get(OverlayConstants.CACHED_TAG);
+        if (engine == null) {
+            Log.e("OverlayService", "Overlay engine is not available, stopping service");
+            stopSelf(startId);
+            return START_NOT_STICKY;
         }
-
-        int startX = intent.getIntExtra("startX", OverlayConstants.DEFAULT_XY);
-        int startY = intent.getIntExtra("startY", OverlayConstants.DEFAULT_XY);
 
         isRunning = true;
         Log.d("onStartCommand", "Service started");
-        FlutterEngine engine = FlutterEngineCache.getInstance().get(OverlayConstants.CACHED_TAG);
-        assert engine != null;
         engine.getLifecycleChannel().appIsResumed();
         flutterView = new FlutterView(getApplicationContext(), new FlutterTextureView(getApplicationContext()));
-        flutterView.attachToFlutterEngine(FlutterEngineCache.getInstance().get(OverlayConstants.CACHED_TAG));
+        flutterView.attachToFlutterEngine(engine);
         // This view is a display filter, so Android must not inset its Flutter
         // viewport around the status/navigation bars.
         flutterView.setFitsSystemWindows(false);
-        flutterView.setFocusable(true);
-        flutterView.setFocusableInTouchMode(true);
+        boolean wantsFocus = (windowSetup.getFlag() & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+        flutterView.setFocusable(wantsFocus);
+        flutterView.setFocusableInTouchMode(wantsFocus);
         flutterView.setBackgroundColor(Color.TRANSPARENT);
         flutterChannel.setMethodCallHandler((call, result) -> {
             switch (call.method) {
@@ -183,8 +193,107 @@ public class OverlayService extends Service implements View.OnTouchListener {
             windowSetup.getMessenger().send(message);
         });
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (windowManager == null) {
+            Log.e("OverlayService", "WindowManager unavailable, stopping service");
+            cleanupAndStopSelf();
+            return START_NOT_STICKY;
+        }
 
-        // Get real screen dimensions (including system bars)
+        refreshWindowMetrics();
+
+        int startX = intent.getIntExtra("startX", OverlayConstants.DEFAULT_XY);
+        int startY = intent.getIntExtra("startY", OverlayConstants.DEFAULT_XY);
+        WindowManager.LayoutParams params = buildLayoutParams(startX, startY);
+        flutterView.setOnTouchListener(this);
+        try {
+            windowManager.addView(flutterView, params);
+        } catch (RuntimeException e) {
+            Log.e("OverlayService", "Unable to add overlay window", e);
+            cleanupAndStopSelf();
+            return START_NOT_STICKY;
+        }
+        isOverlayWindowVisible = true;
+        refreshVisibility();
+        return START_STICKY;
+    }
+
+    /**
+     * Builds the window layout used at startup. Full-cover overlays are anchored to
+     * the top-left of the real display with MATCH_PARENT bounds so the window and
+     * the Flutter viewport always describe the same rectangle, in any orientation.
+     */
+    private WindowManager.LayoutParams buildLayoutParams(int startX, int startY) {
+        boolean fullCover = isFullCover();
+        int width = fullCover
+                ? WindowManager.LayoutParams.MATCH_PARENT
+                : resolveDimension(windowSetup.getWidth());
+        int height = fullCover
+                ? WindowManager.LayoutParams.MATCH_PARENT
+                : resolveDimension(windowSetup.getHeight());
+
+        int x = 0;
+        int y = 0;
+        int gravity = Gravity.TOP | Gravity.START;
+        if (!fullCover) {
+            x = startX == OverlayConstants.DEFAULT_XY ? 0 : dpToPx(startX);
+            y = startY == OverlayConstants.DEFAULT_XY ? 0 : dpToPx(startY);
+            gravity = windowSetup.getGravity();
+        }
+
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                width,
+                height,
+                x,
+                y,
+                type,
+                buildWindowFlags(),
+                PixelFormat.TRANSLUCENT
+        );
+        params.gravity = gravity;
+        // Never dim the whole window: opacity is expressed per pixel by Flutter so
+        // the sliders match what the user actually sees.
+        params.alpha = 1f;
+        applyEdgeToEdgeParams(params);
+        applyCutoutMode(params);
+        if (!fullCover) {
+            clampParamsToScreen(params);
+        }
+        return params;
+    }
+
+    private boolean isFullCover() {
+        return windowSetup.getHeight() == FULL_COVER;
+    }
+
+    private static int resolveDimension(int value) {
+        if (value == -1 || value == FULL_COVER) {
+            return WindowManager.LayoutParams.MATCH_PARENT;
+        }
+        return value;
+    }
+
+    private int buildWindowFlags() {
+        return windowSetup.getFlag()
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+    }
+
+    private static void applyCutoutMode(WindowManager.LayoutParams params) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+    }
+
+    private void refreshWindowMetrics() {
+        if (windowManager == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             android.graphics.Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
             szWindow.set(bounds.width(), bounds.height());
@@ -199,43 +308,12 @@ public class OverlayService extends Service implements View.OnTouchListener {
             display.getMetrics(dm);
             szWindow.set(dm.widthPixels, dm.heightPixels);
         }
-        fullCoverHeight = windowSetup.getHeight() == -1999;
-        int dx = startX == OverlayConstants.DEFAULT_XY ? 0 : startX;
-        int dy = startY == OverlayConstants.DEFAULT_XY ? -statusBarHeightPx() : startY;
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                windowSetup.getWidth() == -1999 ? -1 : windowSetup.getWidth(),
-                windowSetup.getHeight() != -1999 ? windowSetup.getHeight() : screenHeight(),
-                0,
-                -statusBarHeightPx(),
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE,
-                windowSetup.getFlag() | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
-                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                PixelFormat.TRANSLUCENT
-        );
-        applyEdgeToEdgeParams(params);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && windowSetup.getFlag() == clickableFlag) {
-            params.alpha = MAXIMUM_OPACITY_ALLOWED_FOR_S_AND_HIGHER;
-        }
-        params.gravity = windowSetup.getGravity();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        clampParamsToScreen(params);
-        flutterView.setOnTouchListener(this);
-        windowManager.addView(flutterView, params);
-        lastVisibleWidthPx = params.width;
-        lastVisibleHeightPx = params.height;
-        isOverlayWindowVisible = true;
-        moveOverlay(dx, dy, null);
-        return START_STICKY;
     }
 
     /**
      * The service and its Flutter engine outlive activity configuration changes.
-     * Recalculate the full display bounds and relayout the attached FlutterView
-     * when the device rotates instead of retaining the initial pixel dimensions.
+     * Full-cover windows use MATCH_PARENT so the framework relayouts them; floating
+     * windows are re-clamped to the new display bounds.
      */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
@@ -245,40 +323,55 @@ public class OverlayService extends Service implements View.OnTouchListener {
         mScreenHeight = -1;
         mStatusBarHeight = -1;
         mNavigationBarHeight = -1;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            android.graphics.Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
-            szWindow.set(bounds.width(), bounds.height());
-        } else {
-            DisplayMetrics metrics = new DisplayMetrics();
-            windowManager.getDefaultDisplay().getRealMetrics(metrics);
-            szWindow.set(metrics.widthPixels, metrics.heightPixels);
-        }
+        refreshWindowMetrics();
 
         WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
-        if (fullCoverHeight) {
-            // Use the new display dimensions directly so system bars and cutouts
-            // remain covered in either orientation.
-            params.width = szWindow.x;
-            params.height = szWindow.y;
+        if (isFullCover()) {
+            params.width = WindowManager.LayoutParams.MATCH_PARENT;
+            params.height = WindowManager.LayoutParams.MATCH_PARENT;
             params.x = 0;
             params.y = 0;
-            params.gravity = Gravity.TOP | Gravity.LEFT;
+            params.gravity = Gravity.TOP | Gravity.START;
+            applyEdgeToEdgeParams(params);
+            applyCutoutMode(params);
         } else {
             clampParamsToScreen(params);
         }
         windowManager.updateViewLayout(flutterView, params);
+        refreshVisibility();
     }
 
 
     private void cleanupAndStopSelf() {
-        if (windowManager != null) {
-            windowManager.removeView(flutterView);
-            flutterView.detachFromFlutterEngine();
-            windowManager = null;
-            flutterView = null;
-        }
+        removeOverlayView();
         isRunning = false;
         stopSelf();
+    }
+
+    /**
+     * Detaches the overlay view from the window manager and the shared engine.
+     * Safe to call more than once and when startup failed halfway through.
+     */
+    private void removeOverlayView() {
+        FlutterView view = flutterView;
+        WindowManager manager = windowManager;
+        flutterView = null;
+        windowManager = null;
+        if (manager != null && view != null) {
+            try {
+                manager.removeViewImmediate(view);
+            } catch (IllegalArgumentException e) {
+                Log.w("OverlayService", "Overlay view was not attached", e);
+            }
+        }
+        if (view != null) {
+            try {
+                view.detachFromFlutterEngine();
+            } catch (RuntimeException e) {
+                Log.w("OverlayService", "Unable to detach overlay view", e);
+            }
+        }
+        isOverlayWindowVisible = true;
     }
 
 
@@ -518,23 +611,12 @@ public class OverlayService extends Service implements View.OnTouchListener {
     }
 
     private void updateOverlayFlag(MethodChannel.Result result, String flag) {
-        if (windowManager != null) {
+        if (windowManager != null && flutterView != null) {
             windowSetup.setFlag(flag);
             WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
-            params.flags = windowSetup.getFlag() | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
-                    WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+            params.flags = buildWindowFlags();
             applyEdgeToEdgeParams(params);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && windowSetup.getFlag() == clickableFlag) {
-                params.alpha = MAXIMUM_OPACITY_ALLOWED_FOR_S_AND_HIGHER;
-            } else {
-                params.alpha = 1;
-            }
-            if (!isOverlayWindowVisible) {
-                params.alpha = 0f;
-                params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-            }
+            params.alpha = isOverlayWindowVisible ? 1f : 0f;
             windowManager.updateViewLayout(flutterView, params);
             result.success(true);
         } else {
@@ -543,17 +625,18 @@ public class OverlayService extends Service implements View.OnTouchListener {
     }
 
     private void resizeOverlay(int width, int height, boolean enableDrag, MethodChannel.Result result) {
-        if (windowManager != null) {
+        if (windowManager != null && flutterView != null) {
             WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
-            params.width = (width == -1999 || width == -1) ? -1 : dpToPx(width);
-            fullCoverHeight = height == -1999;
-            params.height = (height == -1999 || height == -1) ? -1 : dpToPx(height);
+            windowSetup.setWidth(width);
+            windowSetup.setHeight(height);
+            params.width = resolveDimension(width);
+            params.height = resolveDimension(height);
             windowSetup.setEnableDrag(enableDrag);
-            rememberVisibleDimensions(params);
-            if (!isOverlayWindowVisible) {
-                params.width = 0;
-                params.height = 0;
-            } else {
+            if (isFullCover()) {
+                params.x = 0;
+                params.y = 0;
+                params.gravity = Gravity.TOP | Gravity.START;
+            } else if (isOverlayWindowVisible) {
                 clampParamsToScreen(params);
             }
             windowManager.updateViewLayout(flutterView, params);
@@ -564,11 +647,16 @@ public class OverlayService extends Service implements View.OnTouchListener {
     }
 
     private void moveOverlay(int x, int y, MethodChannel.Result result) {
-        if (windowManager != null) {
+        if (windowManager != null && flutterView != null) {
             WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
-            params.x = (x == -1999 || x == -1) ? -1 : dpToPx(x);
-            params.y = dpToPx(y);
-            if (isOverlayWindowVisible) clampParamsToScreen(params);
+            params.x = (x == -1999 || x == -1) ? 0 : dpToPx(x);
+            params.y = (y == -1999 || y == -1) ? 0 : dpToPx(y);
+            if (isFullCover()) {
+                params.x = 0;
+                params.y = 0;
+            } else if (isOverlayWindowVisible) {
+                clampParamsToScreen(params);
+            }
             windowManager.updateViewLayout(flutterView, params);
             if (result != null)
                 result.success(true);
@@ -601,18 +689,19 @@ public class OverlayService extends Service implements View.OnTouchListener {
                 instance.mTrayTimerTask = null;
             }
             WindowManager.LayoutParams params = (WindowManager.LayoutParams) instance.flutterView.getLayoutParams();
-            params.x = instance.dpToPx(x);
-            params.y = instance.dpToPx(y);
-            params.width = (width == -1999 || width == -1) ? -1 : instance.dpToPx(width);
-            instance.fullCoverHeight = height == -1999;
-            params.height = (height == -1999 || height == -1) ? -1 : instance.dpToPx(height);
+            instance.windowSetup.setWidth(width);
+            instance.windowSetup.setHeight(height);
+            params.x = width == -1 ? 0 : instance.dpToPx(x);
+            params.y = height == -1 ? 0 : instance.dpToPx(y);
+            params.width = instance.resolveDimension(width);
+            params.height = instance.resolveDimension(height);
             instance.windowSetup.setEnableDrag(enableDrag);
-            instance.rememberVisibleDimensions(params);
-            if (instance.isOverlayWindowVisible) {
+            if (instance.isFullCover()) {
+                params.x = 0;
+                params.y = 0;
+                params.gravity = Gravity.TOP | Gravity.START;
+            } else if (instance.isOverlayWindowVisible) {
                 instance.clampParamsToScreen(params);
-            } else {
-                params.width = 0;
-                params.height = 0;
             }
             instance.windowManager.updateViewLayout(instance.flutterView, params);
             return true;
@@ -655,6 +744,18 @@ public class OverlayService extends Service implements View.OnTouchListener {
         return instance.applyOverlayVisible(visible);
     }
 
+    /**
+     * Re-applies the exclusion rules to the live overlay window, without tearing the
+     * Flutter engine down. Called by the accessibility service whenever the
+     * foreground app changes and after the exclusion list is edited.
+     */
+    public static boolean refreshVisibility() {
+        if (instance == null || instance.flutterView == null) {
+            return false;
+        }
+        return instance.applyOverlayVisible(!instance.isCurrentAppExcluded());
+    }
+
     private boolean applyOverlayVisible(boolean visible) {
         WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
         if (visible == isOverlayWindowVisible) {
@@ -671,44 +772,25 @@ public class OverlayService extends Service implements View.OnTouchListener {
                 mTrayTimerTask = null;
             }
             removeDismissView();
-            if (params.width > 0) {
-                lastVisibleWidthPx = params.width;
-            }
-            if (params.height > 0) {
-                lastVisibleHeightPx = params.height;
-            }
-            params.width = 0;
-            params.height = 0;
+            // Keep the window geometry untouched: resizing a live window while it is
+            // hidden causes the next frame to be composited at the wrong size.
             params.alpha = 0f;
-            params.flags = params.flags
-                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
             flutterView.setVisibility(View.GONE);
+            pauseOverlayEngine();
             isOverlayWindowVisible = false;
         } else {
             flutterView.setVisibility(View.VISIBLE);
-            params.width = lastVisibleWidthPx != 0
-                    ? lastVisibleWidthPx
-                    : (windowSetup.getWidth() == -1999 || windowSetup.getWidth() == -1
-                    ? windowSetup.getWidth()
-                    : dpToPx(windowSetup.getWidth()));
-            params.height = lastVisibleHeightPx != 0
-                    ? lastVisibleHeightPx
-                    : (windowSetup.getHeight() == -1999 || windowSetup.getHeight() == -1
-                    ? windowSetup.getHeight()
-                    : dpToPx(windowSetup.getHeight()));
-            params.flags = windowSetup.getFlag()
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
-                    | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
-            applyEdgeToEdgeParams(params);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && windowSetup.getFlag() == clickableFlag) {
-                params.alpha = MAXIMUM_OPACITY_ALLOWED_FOR_S_AND_HIGHER;
-            } else {
-                params.alpha = 1;
+            params.alpha = 1f;
+            params.flags = buildWindowFlags();
+            if (isFullCover()) {
+                params.width = WindowManager.LayoutParams.MATCH_PARENT;
+                params.height = WindowManager.LayoutParams.MATCH_PARENT;
+                params.x = 0;
+                params.y = 0;
+                params.gravity = Gravity.TOP | Gravity.START;
             }
-            clampParamsToScreen(params);
+            applyEdgeToEdgeParams(params);
+            resumeOverlayEngine();
             isOverlayWindowVisible = true;
         }
 
@@ -716,15 +798,19 @@ public class OverlayService extends Service implements View.OnTouchListener {
         return true;
     }
 
-    private void rememberVisibleDimensions(WindowManager.LayoutParams params) {
-        if (params.width != 0) {
-            lastVisibleWidthPx = params.width;
-        }
-        if (params.height != 0) {
-            lastVisibleHeightPx = params.height;
+    private static void pauseOverlayEngine() {
+        FlutterEngine engine = FlutterEngineCache.getInstance().get(OverlayConstants.CACHED_TAG);
+        if (engine != null) {
+            engine.getLifecycleChannel().appIsPaused();
         }
     }
 
+    private static void resumeOverlayEngine() {
+        FlutterEngine engine = FlutterEngineCache.getInstance().get(OverlayConstants.CACHED_TAG);
+        if (engine != null) {
+            engine.getLifecycleChannel().appIsResumed();
+        }
+    }
 
     @Override
     public void onCreate() {
