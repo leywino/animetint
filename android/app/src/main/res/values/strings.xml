@@ -9,4 +9,8 @@
     <string name="exclusion_search_hint">Search apps</string>
     <string name="exclusion_service_enabled">Accessibility service enabled</string>
     <string name="exclusion_service_disabled">Accessibility service disabled — tap below to enable</string>
+    <string name="tile_presets_title">Select Preset</string>
+    <string name="tile_presets_unavailable_title">Presets unavailable</string>
+    <string name="tile_presets_unavailable_message">Open AnimeTint once to sync the built-in presets, then try again.</string>
+    <string name="tile_open_app">Open AnimeTint</string>
 </resources>

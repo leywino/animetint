@@ -7,6 +7,7 @@ import 'package:animetint/controller/filter_state_store.dart';
 import 'package:animetint/controller/overlay_gateway.dart';
 import 'package:animetint/models/filter_preset.dart';
 import 'package:animetint/models/grain_blend_mode.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -130,6 +131,28 @@ class SettingsProvider extends FilterSettings {
   Future<void> _clearLegacyKeys() async {
     for (final key in _PrefsKeys.legacyFilterKeys) {
       await prefs.remove(key);
+    }
+  }
+
+  /// Writes the canonical built-in preset definitions to the native store so
+  /// the Quick Settings long-press sheet lists exactly the same ids and values
+  /// as the app. Called once at startup.
+  Future<void> syncBuiltInPresets() async {
+    try {
+      await NativeFilterStateStore.channel.invokeMethod<void>(
+        'writeBuiltInPresets',
+        {
+          'version': presetStorageVersion,
+          'presets': [
+            for (final preset in FilterPreset.builtIns)
+              {...preset.toJson(), 'isBuiltIn': true},
+          ],
+        },
+      );
+    } on MissingPluginException {
+      // No native side (tests, desktop).
+    } on PlatformException catch (error) {
+      log('Unable to sync built-in presets: ${error.message}');
     }
   }
 

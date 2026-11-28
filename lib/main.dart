@@ -18,6 +18,7 @@ Future<void> main() async {
   // never flashes default values over the user's saved filter.
   final settings = SettingsProvider(prefs);
   await settings.load();
+  await settings.syncBuiltInPresets();
 
   runApp(MyApp(settings: settings, firstLaunchCompleted: firstLaunchCompleted));
 }
