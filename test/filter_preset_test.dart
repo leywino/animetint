@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:ui' show Color;
 
-import 'package:animetint/controller/filter_state.dart';
 import 'package:animetint/controller/filter_state_store.dart';
 import 'package:animetint/controller/overlay_gateway.dart';
 import 'package:animetint/controller/settings_provider.dart';
