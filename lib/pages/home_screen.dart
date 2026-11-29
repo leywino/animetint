@@ -17,6 +17,7 @@ import 'package:provider/provider.dart';
 typedef _PreviewValues =
     ({
       Color tintColor,
+      String? presetName,
       double tintIntensity,
       double noiseIntensity,
       double grainScale,
@@ -348,6 +349,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       selector:
           (_, provider) => (
             tintColor: provider.tintColor,
+            presetName: provider.activePreset?.name,
             tintIntensity: provider.tintIntensity,
             noiseIntensity: provider.noiseIntensity,
             grainScale: provider.grainScale,
@@ -1097,13 +1099,13 @@ class _LivePreview extends StatelessWidget {
                   ],
                 ),
               ),
-              child: const Center(
+              child: Center(
                 child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 24),
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      const Text(
                         "LIVE FILTER PREVIEW",
                         textAlign: TextAlign.center,
                         style: TextStyle(
@@ -1113,11 +1115,14 @@ class _LivePreview extends StatelessWidget {
                           fontSize: 12,
                         ),
                       ),
-                      SizedBox(height: 4),
+                      const SizedBox(height: 4),
                       Text(
-                        "90s Cel Anime • Grain & Color Grade",
+                        "${values.presetName ?? 'Custom filter'} • Grain & Color Grade",
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                   ),

@@ -136,6 +136,21 @@ class FilterState {
     'vignetteIntensity': vignetteIntensity,
   };
 
+  /// Whether [other] describes the same filter.
+  ///
+  /// Intensities round-trip through the native store as 32-bit floats, so an
+  /// exact comparison would reject a preset the user just applied.
+  bool approxEquals(FilterState other) =>
+      tintColor == other.tintColor &&
+      animateGrain == other.animateGrain &&
+      grainBlendMode == other.grainBlendMode &&
+      _close(tintIntensity, other.tintIntensity) &&
+      _close(noiseIntensity, other.noiseIntensity) &&
+      _close(grainScale, other.grainScale) &&
+      _close(vignetteIntensity, other.vignetteIntensity);
+
+  static bool _close(double a, double b) => (a - b).abs() < 0.0005;
+
   FilterState copyWith({
     int? tintColor,
     double? tintIntensity,

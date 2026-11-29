@@ -31,6 +31,13 @@ class MainActivity : FlutterActivity() {
     private var eventsChannel: EventChannel? = null
     private var overlayEventsListener: OverlayEvents.Listener? = null
 
+    override fun onResume() {
+        super.onResume()
+        // Reconcile the overlay with the exclusion list when the user comes
+        // back to the app; a stale hidden state must never outlive a session.
+        OverlayService.refreshVisibility()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerSettingsChannel(flutterEngine)

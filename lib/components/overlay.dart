@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:developer';
+import 'dart:developer' show log;
 
 import 'package:animetint/components/grain_vignette_stack.dart';
 import 'package:animetint/controller/filter_state.dart';
@@ -20,12 +20,14 @@ class OverlayScreen extends StatefulWidget {
   State<OverlayScreen> createState() => _OverlayScreenState();
 }
 
-class _OverlayScreenState extends State<OverlayScreen> {
+class _OverlayScreenState extends State<OverlayScreen>
+    with WidgetsBindingObserver {
   StreamSubscription<dynamic>? _subscription;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _subscription = FlutterOverlayWindow.overlayListener.listen(
       _applyPayload,
       onError: (Object error) => log('Overlay listener error: $error'),
@@ -54,7 +56,15 @@ class _OverlayScreenState extends State<OverlayScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The native service pauses the engine when the overlay is hidden or an
+    // excluded app is in front; the grain ticker follows this state.
+    debugPrint('Overlay lifecycle: $state');
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     final subscription = _subscription;
     _subscription = null;
     if (subscription != null) unawaited(subscription.cancel());

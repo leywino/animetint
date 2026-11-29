@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:animetint/models/grain_blend_mode.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Deterministic film grain painted from one pre-rendered noise texture.
@@ -31,9 +30,9 @@ class ProceduralFilmGrain extends StatefulWidget {
 }
 
 class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver {
   static const int tileSize = 256;
-  static const double _filmFps = 24.0;
+  static const Duration _frameInterval = Duration(milliseconds: 42); // ~24fps
 
   /// Shared by every grain widget in the isolate (overlay + home preview) so the
   /// texture is generated once, and never disposed while the isolate lives.
@@ -42,8 +41,7 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
 
   final Random _rng = Random();
   final ValueNotifier<Offset> _jitter = ValueNotifier(Offset.zero);
-  Ticker? _ticker;
-  int _lastFrame = -1;
+  Timer? _jitterTimer;
   bool _appActive = true;
 
   bool get _shouldAnimate =>
@@ -72,24 +70,24 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
   }
 
   void _syncTicker() {
+    debugPrint(
+      'Grain timer: animating=$_shouldAnimate '
+      '(animate=${widget.animate}, intensity=${widget.intensity}, '
+      'appActive=$_appActive)',
+    );
     if (_shouldAnimate) {
-      if (_ticker?.isActive ?? false) return;
-      _ticker ??= createTicker(_onTick);
-      _lastFrame = -1;
-      _ticker!.start();
+      if (_jitterTimer != null) return;
+      // A timer only requests a new frame when the film advances, unlike a
+      // Ticker which asks for a frame on every display vsync.
+      _jitterTimer = Timer.periodic(_frameInterval, (_) => _advanceFilm());
     } else {
-      if (_ticker?.isActive ?? false) _ticker!.stop();
-      _lastFrame = -1;
+      _jitterTimer?.cancel();
+      _jitterTimer = null;
       if (_jitter.value != Offset.zero) _jitter.value = Offset.zero;
     }
   }
 
-  void _onTick(Duration elapsed) {
-    final frame =
-        (elapsed.inMicroseconds * _filmFps / Duration.microsecondsPerSecond)
-            .floor();
-    if (frame == _lastFrame) return;
-    _lastFrame = frame;
+  void _advanceFilm() {
     // Whole-pixel offsets keep the tiled noise crisp instead of interpolating it.
     _jitter.value = Offset(
       _rng.nextInt(tileSize).toDouble(),
@@ -142,8 +140,8 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _ticker?.dispose();
-    _ticker = null;
+    _jitterTimer?.cancel();
+    _jitterTimer = null;
     _jitter.dispose();
     super.dispose();
   }
@@ -167,6 +165,17 @@ class _ProceduralFilmGrainState extends State<ProceduralFilmGrain>
     );
   }
 }
+
+/// Share of the slider value that the noise texture contributes as alpha.
+///
+/// The tile is pure white/black grain; at full alpha the result reads as TV
+/// static rather than film grain. A third of the slider value stays subtle at
+/// the default strength and still saturates visibly at the maximum.
+const double grainContrast = 0.35;
+
+/// Alpha applied to the grain layer for [intensity] (0..1).
+double grainPaintAlpha(double intensity) =>
+    intensity.clamp(0.0, 1.0) * grainContrast;
 
 /// Transform applied to the noise tile: shift by a whole-pixel jitter offset,
 /// then scale the texture by the grain size multiplier.
@@ -204,7 +213,7 @@ class FilmGrainPainter extends CustomPainter {
             TileMode.repeated,
             matrix.storage,
           )
-          ..color = Colors.white.withValues(alpha: intensity.clamp(0.0, 1.0))
+          ..color = Colors.white.withValues(alpha: grainPaintAlpha(intensity))
           ..blendMode = blendMode
           ..filterQuality = FilterQuality.none;
 

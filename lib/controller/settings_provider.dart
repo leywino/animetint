@@ -103,7 +103,7 @@ class SettingsProvider extends FilterSettings {
     // values over a change the user just made.
     if (_persistTimer != null) await _persistNow();
     final stored = await _store.read();
-    if (stored == null || stored == filterState) return;
+    if (stored == null || stored.approxEquals(filterState)) return;
     _overlaySyncTimer?.cancel();
     _overlaySyncTimer = null;
     replaceFilterState(stored);
@@ -336,7 +336,7 @@ class SettingsProvider extends FilterSettings {
 
   /// Whether the current filter values are exactly this preset.
   bool matchesPreset(FilterPreset preset) =>
-      preset.toFilterState() == filterState;
+      preset.toFilterState().approxEquals(filterState);
 
   /// The preset matching the current settings, if any.
   FilterPreset? get activePreset {
@@ -372,7 +372,7 @@ class SettingsProvider extends FilterSettings {
   // Filter setters -----------------------------------------------------------
 
   void _update(FilterState next) {
-    if (next == filterState) return;
+    if (next.approxEquals(filterState)) return;
     replaceFilterState(next);
     _schedulePersistence();
     _scheduleOverlaySync();

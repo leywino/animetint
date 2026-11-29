@@ -136,6 +136,14 @@ class ExcludedAppsService : AccessibilityService() {
         super.onServiceConnected()
         Log.d(TAG, "ExcludedAppsService connected")
         isServiceEnabled = true
+        currentPackage = null
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SERVICE_ENABLED, true)
+            .apply()
+        // The overlay may have been hidden by a previous session or the service
+        // may have been re-enabled: reconcile the window with the live state.
+        OverlayService.refreshVisibility()
         // Configure the service to receive window state changes
         val info = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -148,6 +156,11 @@ class ExcludedAppsService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SERVICE_ENABLED, false)
+            .apply()
+        currentPackage = null
         Log.d(TAG, "ExcludedAppsService destroyed")
         isServiceEnabled = false
         currentPackage = null

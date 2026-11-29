@@ -63,6 +63,22 @@ void main() {
     });
   });
 
+  group('grain intensity mapping', () {
+    test('zero intensity contributes no alpha', () {
+      expect(grainPaintAlpha(0), 0);
+    });
+
+    test('the slider is scaled down to film-grain contrast', () {
+      expect(grainPaintAlpha(1), grainContrast);
+      expect(grainPaintAlpha(0.5), closeTo(grainContrast / 2, 1e-9));
+    });
+
+    test('out-of-range intensities are clamped', () {
+      expect(grainPaintAlpha(-1), 0);
+      expect(grainPaintAlpha(2), grainContrast);
+    });
+  });
+
   group('grain tile matrix', () {
     test('scales the tile and offsets it by whole pixels', () {
       final matrix = grainTileMatrix(2.5, const Offset(17, 42));

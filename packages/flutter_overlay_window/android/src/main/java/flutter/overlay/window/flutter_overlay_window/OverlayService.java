@@ -761,6 +761,7 @@ public class OverlayService extends Service implements View.OnTouchListener {
         if (visible == isOverlayWindowVisible) {
             return true;
         }
+        Log.d("OverlayService", "Overlay visibility -> " + visible);
 
         if (!visible) {
             if (mTrayAnimationTimer != null) {
@@ -1348,8 +1349,10 @@ public class OverlayService extends Service implements View.OnTouchListener {
     }
 
     private static final String EXCLUSION_PREFS_NAME = "animetint_exclusion_prefs";
+
     private static final String KEY_EXCLUDED_PACKAGES = "excluded_packages";
     private static final String KEY_CURRENT_PACKAGE = "current_foreground_package";
+    private static final String KEY_EXCLUSION_SERVICE_ENABLED = "service_enabled";
 
     /**
      * Checks if the current foreground app is in the exclusion list.
@@ -1357,6 +1360,12 @@ public class OverlayService extends Service implements View.OnTouchListener {
     private boolean isCurrentAppExcluded() {
         try {
             SharedPreferences prefs = getSharedPreferences(EXCLUSION_PREFS_NAME, Context.MODE_PRIVATE);
+            // Foreground detection is only trustworthy while the accessibility
+            // service is enabled; otherwise the last known package is stale and
+            // hiding based on it would leave the overlay stuck invisible.
+            if (!prefs.getBoolean(KEY_EXCLUSION_SERVICE_ENABLED, false)) {
+                return false;
+            }
             String currentPackage = prefs.getString(KEY_CURRENT_PACKAGE, null);
             if (currentPackage == null) return false;
 

@@ -83,3 +83,37 @@ Automated tests cannot create a real system overlay, so verify on a device:
   and cutout areas are covered with no diagonal or rectangular seams
 - lock and unlock the screen, force-stop the app, restart the device
 - keep the overlay running for a long session and check battery/CPU
+
+## Device verification log
+
+Performed on a Xiaomi A015, Android 17 (SDK 37), 1080x2400 at 420 dpi,
+with the debug build and the overlay permission granted over adb.
+
+Verified:
+
+- full-cover window frame equals the display in portrait (`[0,0][1080,2400]`)
+  and landscape (`[0,0][2400,1080]`), anchored top-left, including both system
+  bars and the cutout area
+- no diagonal seams, rectangular boundaries or leftover tint after disabling
+- zero tint/grain when the layer is disabled, and when an excluded app is in
+  front (native `refreshVisibility`, no polling)
+- restore of the overlay when leaving the excluded app
+- quick settings tile follows the real `isRunning` state, toggles the overlay,
+  and stays consistent under a rapid double tap
+- applying a preset from the tile's long-press activity persisted the exact
+  canonical values and updated the live overlay
+- settings survive process death; the legacy `shared_preferences` values were
+  migrated into the native store
+- a static overlay produces 0-3 frames per 5 s; an animated overlay previously
+  produced ~120 frames per second because the grain used a vsync ticker. The
+  grain now advances from a 24 fps timer, which was observed to activate
+  (`Grain timer: animating=true`) but could not be visually re-verified because
+  the device display powered off during the session.
+
+Known device behaviour:
+
+- `dumpsys window` reports `alpha=0.8` for the overlay window even though the
+  app requests alpha 1.0 and the shipped APK contains no 0.8 constant,
+  suggesting an OS policy for third-party overlay windows on this firmware.
+  The visible tint is therefore slightly weaker than the slider value on such
+  devices.

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:animetint/controller/filter_state.dart';
 import 'package:animetint/controller/filter_state_store.dart';
 import 'package:animetint/controller/settings_provider.dart';
@@ -84,6 +86,27 @@ void main() {
       expect(payload.keys, FilterState.wireKeys);
       expect(FilterState.fromMap(payload), preset.toFilterState());
     });
+  });
+
+  test('float storage precision still matches the original state', () {
+    final original = FilterState.defaults.copyWith(
+      tintIntensity: 0.45,
+      vignetteIntensity: 0.4,
+      noiseIntensity: 0.04,
+    );
+    double f32(double value) => (Float32List(1)..[0] = value)[0];
+    final roundTripped = original.copyWith(
+      tintIntensity: f32(0.45),
+      vignetteIntensity: f32(0.4),
+      noiseIntensity: f32(0.04),
+    );
+
+    expect(roundTripped == original, isFalse);
+    expect(roundTripped.approxEquals(original), isTrue);
+    expect(
+      original.approxEquals(original.copyWith(tintIntensity: 0.5)),
+      isFalse,
+    );
   });
 
   group('FilterSettings', () {
