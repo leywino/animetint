@@ -1,0 +1,13 @@
+[package]
+name = "animetint-poc"
+version = "0.1.0"
+edition = "2021"
+description = "Feasibility proof of concept: transparent, click-through, multi-output Wayland layer-shell overlay for AnimeTint on Hyprland"
+
+[[bin]]
+name = "animetint-poc"
+path = "src/main.rs"
+
+[dependencies]
+smithay-client-toolkit = { version = "0.21.1", features = ["calloop"] }
+wayland-client = "0.31"
